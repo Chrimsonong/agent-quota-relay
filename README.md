@@ -26,7 +26,7 @@
 ```text
 请在这台 Windows 电脑上帮我安装并试用 Agent Quota Relay。
 
-1. 先找本机已有的项目源码。如果没有，从 https://github.com/yanghongt/codex-agent-bridge 下载到一个新目录，并读该版本的 README。若仓库需要访问权限，告诉我你卡在哪一步。
+1. 先找本机已有的项目源码。如果没有，从 https://github.com/yanghongt/agent-quota-relay 下载到一个新目录，并读该版本的 README。若仓库需要访问权限，告诉我你卡在哪一步。
 2. 检查 Node.js、当前主控以及本机已安装的执行助手。按 README 中对应当前主控的步骤安装 MCP，保留已有设置。遇到需要我登录、授权或重开对话的步骤时，告诉我在哪操作。
 3. 在主控会话里调用 bridge_status（live=false），告诉我哪些助手可尝试使用、哪些需要处理，以及哪些余额未知。检查安装时不要发付费或消耗额度的试探请求。
 4. 我提出实际任务后，先明确可改范围和检查方法，再优先用我已有的免费额度或指定套餐。额度未知就说明，别当成免费或有余额。写任务用 bridge_run 并传入 verify，拿到运行编号就等到结束，再读 bridge_report。中途失败先检查现场；可拆分的大任务按 README 的分阶段方式交接。
