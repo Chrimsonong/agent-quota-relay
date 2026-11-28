@@ -13,6 +13,7 @@ import {
 } from '../src/config.mjs';
 import { ADAPTER_IDS } from '../src/config.mjs';
 import { probeAll, formatStatus, runLiveProbe } from '../src/probe.mjs';
+import { formatCopilotQuota, isCopilotLogin, queryCopilotQuota } from '../src/copilot-quota-client.mjs';
 import { runTask, readRun, isTerminal, formatRun } from '../src/runner.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
@@ -25,10 +26,11 @@ import {
 } from '../src/util.mjs';
 import { RUN_LOCK } from '../src/config.mjs';
 
-const HELP = `Agent Bridge - delegate scoped coding/verification work from Codex or opencode to other agent CLIs.
+const HELP = `Agent Quota Relay - delegate coding and verification work across local agent CLIs using their existing quotas and plans.
 
 Usage:
   agent-bridge status [--live] [--refresh] [--json] [--order opencode,qoder,codebuddy,copilot,trae]
+  agent-bridge quota --login <github-login> [--json]
   agent-bridge run --task <text> --cwd <dir> [options]
   agent-bridge run --task-file <file> --cwd <dir> [options]
   agent-bridge run --request-file <json> [options]
@@ -50,6 +52,8 @@ Run options:
   --id <run-id>              explicit run id (used by the MCP server)
   --json                     machine-readable output
 
+Optional staged runs use "stage": { "id", "baseline", "handoff" } in --request-file.
+
 Adapters: opencode, qoder, codebuddy, copilot, trae
 State: ${BRIDGE_HOME}
 `;
@@ -69,6 +73,7 @@ function parse(argv) {
       json: { type: 'boolean' },
       live: { type: 'boolean' },
       refresh: { type: 'boolean' },
+      login: { type: 'string' },
       force: { type: 'boolean' },
       task: { type: 'string' },
       'task-file': { type: 'string' },
@@ -146,7 +151,9 @@ async function cmdRun(values, positionals) {
     cwd: values.cwd || request.cwd || positionals[0] || process.cwd(),
     mode: values.mode || request.mode || 'write',
     verify: values.verify ?? request.verify ?? [],
-    order: values.order ? orderList(values.order) : request.order,
+    order: values.order
+      ? (request.stage === undefined ? orderList(values.order) : values.order.split(/[,\s]+/).filter(Boolean))
+      : request.order,
     adapter: values.adapter || request.adapter,
     model: values.model || request.model,
     timeoutSec: values.timeout || request.timeoutSec,
@@ -277,6 +284,16 @@ async function main() {
     case 'status':
       await cmdStatus(values);
       break;
+    case 'quota': {
+      if (!isCopilotLogin(values.login)) {
+        fail('quota requires --login <github-login>.');
+        return;
+      }
+      const snapshot = await queryCopilotQuota(values.login);
+      if (values.json) printJson(snapshot);
+      else process.stdout.write(`${formatCopilotQuota(snapshot)}\n`);
+      break;
+    }
     case 'run':
       await cmdRun(values, positionals.slice(1));
       break;

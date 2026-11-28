@@ -87,7 +87,7 @@ try {
   const list = await request('tools/list', {});
   const tools = list.result?.tools || [];
   const names = tools.map((tool) => tool.name);
-  for (const required of ['bridge_status', 'bridge_run', 'bridge_wait', 'bridge_report', 'bridge_config']) {
+  for (const required of ['bridge_status', 'bridge_run', 'bridge_wait', 'bridge_report', 'bridge_config', 'bridge_copilot_quota']) {
     assert(names.includes(required), `tools/list missing ${required}`);
   }
   for (const tool of tools) {
@@ -110,6 +110,12 @@ try {
 
   const unknown = await request('tools/call', { name: 'bridge_report', arguments: { run_id: 'run-does-not-exist' } });
   assert(unknown.result?.isError === true, 'missing run should be an error result');
+
+  const missingQuotaLogin = await request('tools/call', { name: 'bridge_copilot_quota', arguments: {} });
+  assert(missingQuotaLogin.result?.isError === true, 'quota check without explicit login should be an error');
+  const quota = await request('tools/call', { name: 'bridge_copilot_quota', arguments: { login: 'quota-test' } });
+  const snapshot = JSON.parse(quota.result?.content?.[0]?.text || '{}');
+  assert(snapshot.status === 'unknown' && snapshot.reason === 'sdk-missing', 'missing SDK should return unknown quota');
 
   console.log('MCP handshake OK');
   console.log(`tools: ${names.join(', ')}`);

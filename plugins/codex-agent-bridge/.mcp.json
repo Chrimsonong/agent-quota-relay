@@ -6,6 +6,7 @@
         "./server/mcp-server.mjs"
       ],
       "cwd": ".",
+      "env": { "AGENT_BRIDGE_HOST": "codex" },
       "startup_timeout_sec": 60,
       "tool_timeout_sec": 300
     }

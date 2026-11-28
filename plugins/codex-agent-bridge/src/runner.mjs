@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
+  ADAPTER_IDS,
+  BRIDGE_HOME,
   bridgePaths,
   loadConfig,
   orderForMode,
@@ -32,7 +34,8 @@ import {
   writeJson,
 } from './util.mjs';
 import { RUN_LOCK, RUNS_DIR } from './config.mjs';
-import { acquireWorkspaceWriteLock } from './workspace-lock.mjs';
+import { acquireWorkspaceWriteLock, workspaceStateConflict } from './workspace-lock.mjs';
+import { checkStageBaseline, normalizeStage } from './stage.mjs';
 
 const MAX_INLINE_TEXT = 20_000;
 const MAX_VERIFY_TEXT = 12_000;
@@ -47,12 +50,18 @@ function clip(text, max = MAX_INLINE_TEXT) {
 
 function buildPrompt({ request, mode, verify, priorFailures }) {
   const lines = [];
-  lines.push('You are a coding worker delegated by Codex. Codex owns the plan, the review and the final decision.');
+  lines.push('You are a coding worker delegated by the controlling agent. It owns the plan, the review and the final decision.');
   lines.push(`Workspace: ${request.cwd}`);
   lines.push('');
   lines.push('## Task');
   lines.push(request.task.trim());
   lines.push('');
+  if (request.stage) {
+    lines.push(`## Stage: ${request.stage.id}`);
+    lines.push(`Start from the checked-out baseline ${request.stage.baseline}.`);
+    if (request.stage.handoff) lines.push('Accepted work from previous stages:', request.stage.handoff);
+    lines.push('');
+  }
   lines.push('## Rules');
   lines.push('- Work only inside the workspace above. Do not touch files outside it.');
   lines.push('- Do not push, publish, create releases, or rewrite git history. Do not delete files outside the workspace.');
@@ -62,6 +71,10 @@ function buildPrompt({ request, mode, verify, priorFailures }) {
     lines.push('- This is a READ-ONLY review. Do not modify, create, or delete any file. Report findings only.');
   } else {
     lines.push('- Implement the change, then run the verification commands below yourself.');
+    if (request.stage) {
+      lines.push('- Leave Git HEAD and the current branch unchanged. Leave the edits for the controller to review and commit.');
+      lines.push('- Record any external effects and what the next stage needs to know.');
+    }
   }
   if (verify.length > 0) {
     lines.push('');
@@ -303,7 +316,9 @@ function normalizeRequest(request, config) {
     cwd,
     mode,
     order,
-    verify: Array.isArray(request.verify) ? request.verify.map(String).filter(Boolean) : [],
+    verify: Array.isArray(request.verify)
+      ? request.verify.filter((command) => typeof command === 'string').map((command) => command.trim()).filter(Boolean)
+      : [],
     model: request.model ? String(request.model) : null,
     adapter: request.adapter ? String(request.adapter).toLowerCase() : null,
     timeoutSec,
@@ -315,6 +330,15 @@ function normalizeRequest(request, config) {
 export async function runTask(input, { onUpdate } = {}) {
   const config = loadConfig();
   const request = normalizeRequest(input, config);
+  if (fs.existsSync(request.cwd)) {
+    const conflict = workspaceStateConflict(request.cwd, BRIDGE_HOME);
+    if (conflict) {
+      return {
+        id: request.id, request, status: 'failed', finishedAt: nowIso(),
+        attempts: [], skipped: [], error: { kind: 'input', message: conflict },
+      };
+    }
+  }
   const paths = bridgePaths(request.id);
   await ensureDir(paths.logDir);
   await ensureDir(paths.runDir);
@@ -339,6 +363,13 @@ export async function runTask(input, { onUpdate } = {}) {
   if (!request.task) {
     run.status = 'failed';
     run.error = { kind: 'input', message: 'task is empty' };
+    await writeJson(paths.runFile, run);
+    return run;
+  }
+  if (request.mode === 'write' && request.verify.length === 0) {
+    run.status = 'failed';
+    run.finishedAt = nowIso();
+    run.error = { kind: 'input', message: 'Write tasks require at least one verification command.' };
     await writeJson(paths.runFile, run);
     return run;
   }
@@ -393,6 +424,30 @@ export async function runTask(input, { onUpdate } = {}) {
     await writeJson(paths.runFile, run);
     setLastRunId(run.id);
 
+    try {
+      request.stage = normalizeStage(input.stage);
+      if (request.stage && request.mode !== 'write') {
+        throw new Error('Staged runs require write mode.');
+      }
+      if (request.stage) {
+        if (!request.adapter && input.order !== undefined) {
+          if (!Array.isArray(input.order) || input.order.length === 0 || input.order.some((id) => !ADAPTER_IDS.includes(id))) {
+            throw new Error('Staged order must list one or more known adapters.');
+          }
+          // Only use the controller's candidates for this stage.
+          request.order = [...new Set(input.order)];
+        }
+        run.request = { ...request };
+        run.order = request.order;
+      }
+    } catch (error) {
+      return await finishStageError('input', error);
+    }
+    try {
+      await checkStageBaseline(request.cwd, request.stage);
+    } catch (error) {
+      return await finishStageError('stage_baseline', error);
+    }
     run.evidence.before = await captureEvidence(request.cwd);
     await writeJson(paths.runFile, run);
 
@@ -478,6 +533,13 @@ export async function runTask(input, { onUpdate } = {}) {
 
       for (const model of modelList) {
         if (attemptIndex >= request.maxAttempts) { stopAll = true; break; }
+        if (request.stage) {
+          try {
+            await checkStageBaseline(request.cwd, request.stage);
+          } catch (error) {
+            return await finishStageError('stage_baseline', error);
+          }
+        }
         const priorFailures = failureSummary(run.attempts);
         const prompt = buildPrompt({
           request,
@@ -559,9 +621,6 @@ export async function runTask(input, { onUpdate } = {}) {
           });
         }
 
-        let attemptAfter = await captureEvidence(request.cwd);
-        let evidence = compareEvidence(attemptBefore, attemptAfter);
-
         if (result.ok && request.mode === 'read' && !result.text.trim()) {
           result.ok = false;
           result.error = { kind: 'task', message: 'Adapter returned an empty review response.' };
@@ -586,6 +645,14 @@ export async function runTask(input, { onUpdate } = {}) {
           }
         }
 
+        // Capture again after verification in case it changed the checkout.
+        const attemptAfter = await captureEvidence(request.cwd);
+        const evidence = compareEvidence(attemptBefore, attemptAfter);
+        if (request.stage && (attemptAfter.head !== request.stage.baseline || evidence.branchChanged)) {
+          result.ok = false;
+          result.error = { kind: 'policy', message: 'The stage changed HEAD or the current branch. Inspect the checkout before retrying.' };
+          stopAll = true;
+        }
         if (result.ok && evidence.pushDetected && config.policy.noPush !== false) {
           result.ok = false;
           result.error = {
@@ -619,11 +686,6 @@ export async function runTask(input, { onUpdate } = {}) {
           exitCode: result.error.exitCode ?? null,
           timedOut: !!result.timedOut,
         } : null;
-
-        // Re-capture after verification in case verification commands changed files.
-        attemptAfter = await captureEvidence(request.cwd);
-        evidence = compareEvidence(attemptBefore, attemptAfter);
-        attempt.evidence = evidence;
 
         recordLedger({
           runId: run.id,
@@ -715,6 +777,9 @@ export async function runTask(input, { onUpdate } = {}) {
       if (run.evidence.summary.pushDetected) {
         run.error = { kind: 'policy', message: 'Push detected; inspect the remote immediately.' };
       }
+      if (request.stage && launchedFailureStopped && run.error.kind === 'quota') {
+        run.error.message += `\nBefore retrying stage ${request.stage.id} with another adapter, review this attempt and use a clean checkout at ${request.stage.baseline}.`;
+      }
     }
     run.updatedAt = nowIso();
     delete run._onUpdate;
@@ -735,6 +800,15 @@ export async function runTask(input, { onUpdate } = {}) {
     }
     if (releaseHost) releaseHost();
   }
+
+  async function finishStageError(kind, error) {
+    run.status = 'failed';
+    run.error = { kind, message: String(error?.message ?? error) };
+    run.finishedAt = run.updatedAt = nowIso();
+    delete run._onUpdate;
+    await writeJson(paths.runFile, run);
+    return run;
+  }
 }
 
 export async function readRun(id) {
@@ -752,6 +826,9 @@ export function formatRun(run) {
   const lines = [];
   lines.push(`Agent Bridge run ${run.id} - ${run.status}`);
   lines.push(`mode: ${run.request?.mode} - cwd: ${run.request?.cwd}`);
+  if (run.request?.stage) {
+    lines.push(`stage: ${run.request.stage.id} - baseline: ${run.request.stage.baseline}`);
+  }
   if (run.result) {
     lines.push(`winner: ${run.result.adapter} / ${run.result.model}`);
     lines.push(`cost: ${JSON.stringify(run.result.cost)}`);

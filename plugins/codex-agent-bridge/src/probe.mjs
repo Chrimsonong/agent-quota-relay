@@ -1,4 +1,4 @@
-import { loadConfig, resolveAdapterBin } from './config.mjs';
+import { BRIDGE_HOST, loadConfig, resolveAdapterBin } from './config.mjs';
 import { ADAPTERS, SMOKE_PROMPT, buildInvocation, parseInvocationOutput } from './adapters.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,6 +18,27 @@ import { nowIso, runProcess, truncate } from './util.mjs';
 // a hard expiry, so an observed exhaustion stays authoritative for one day and
 // then degrades to "unknown" to allow one cheap re-check.
 const EXHAUSTED_TTL_MS = 24 * 60 * 60 * 1000;
+const STATUS_ERROR_MESSAGES = new Map([
+  ['auth', 'The CLI requires authentication.'],
+  ['env', 'The CLI failed to start or access a required local resource.'],
+  ['quota', 'The CLI reported a quota or rate limit.'],
+  ['timeout', 'The CLI exceeded its time limit.'],
+  ['verify', 'A verification command did not pass.'],
+  ['task', 'The CLI did not complete the task successfully.'],
+]);
+
+function statusError(error) {
+  if (!error) return null;
+  const kind = STATUS_ERROR_MESSAGES.has(error.kind) ? error.kind : 'unknown';
+  const summary = { kind, message: STATUS_ERROR_MESSAGES.get(kind) || 'The adapter reported an error.' };
+  for (const field of ['at', 'resetAt']) {
+    const timestamp = Date.parse(error[field]);
+    if (Number.isFinite(timestamp)) summary[field] = new Date(timestamp).toISOString();
+  }
+  if (Number.isInteger(error.exitCode)) summary.exitCode = error.exitCode;
+  if (typeof error.timedOut === 'boolean') summary.timedOut = error.timedOut;
+  return summary;
+}
 
 export function quotaFromState(id, state, cooldown, staticInfo) {
   const item = state.adapters?.[id] || {};
@@ -63,14 +84,14 @@ export function quotaFromState(id, state, cooldown, staticInfo) {
         unit: 'unknown',
         source: staticQuota.source || 'local provider log',
         observedAt: staticQuota.observedAt,
-        note: staticQuota.message || 'A recent provider call failed with a quota error.',
+        note: 'A recent provider call failed with a quota error.',
       });
     }
   }
 
   if (hints.length > 0) {
     hints.sort((a, b) => Date.parse(a.observedAt || a.resetAt || 0) - Date.parse(b.observedAt || b.resetAt || 0));
-    return hints.at(-1);
+    return { ...hints.at(-1), note: 'A recent provider call failed with a quota error.' };
   }
 
   return {
@@ -80,7 +101,7 @@ export function quotaFromState(id, state, cooldown, staticInfo) {
     unit: quota?.unit || 'unknown',
     source: quota ? 'last observed call' : 'provider does not expose remaining quota to this CLI',
     lastCost: quota?.lastCost ?? null,
-    note: quota?.note || 'Remaining quota is not exposed headlessly; use --live to verify callability (costs one tiny request).',
+    note: 'Remaining quota is not exposed headlessly; use --live to verify callability (costs one tiny request).',
   };
 }
 
@@ -88,12 +109,13 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
   const state = loadState();
   const cooldown = cooldownActive(id, state);
   const resolved = resolveAdapterBin(id, config);
+  const currentHost = id === BRIDGE_HOST;
   const cached = state.adapters?.[id]?.staticCache;
   const ttl = Number(config.probe?.ttlMs || 300_000);
   let staticInfo = null;
   let cacheHit = false;
 
-  if (!refresh && cached?.at && Date.now() - Date.parse(cached.at) < ttl) {
+  if (!currentHost && !refresh && cached?.at && Date.now() - Date.parse(cached.at) < ttl) {
     staticInfo = cached.data;
     cacheHit = true;
   }
@@ -103,21 +125,23 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
       const disabled = resolved.reason === 'disabled in config';
       staticInfo = {
         version: null,
-        auth: 'missing',
+        auth: currentHost ? 'unknown' : 'missing',
         notes: [resolved.reason],
-        warnings: [disabled
+        warnings: [currentHost
+          ? 'Adapter matches the current host and is excluded to prevent recursive delegation.'
+          : disabled
           ? 'Adapter is disabled in config; it is listed but never selected.'
           : 'Adapter is not installed or its configured path is invalid.'],
       };
     } else {
       try {
         staticInfo = await ADAPTERS[id].probeStatic(resolved, config);
-      } catch (error) {
+      } catch {
         staticInfo = {
           version: null,
           auth: 'unknown',
           notes: [],
-          warnings: [`Static probe failed: ${error?.message ?? error}`],
+          warnings: ['Static probe failed. Check the CLI installation and login.'],
         };
       }
     }
@@ -136,7 +160,7 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
     id,
     label: ADAPTERS[id].label,
     installed: !!resolved.available,
-    disabled: resolved.reason === 'disabled in config',
+    disabled: resolved.reason === 'disabled in config' || id === BRIDGE_HOST,
     entry: resolved.entry || null,
     entryKind: resolved.kind || null,
     version: staticInfo.version || null,
@@ -145,19 +169,19 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
     plan: staticInfo.plan || null,
     ready,
     cacheHit,
-    cooldown: cooldown ? { until: cooldown.until, kind: cooldown.kind, message: cooldown.lastError?.message || null } : null,
+    cooldown: cooldown ? { until: cooldown.until, kind: cooldown.kind, message: statusError(cooldown.lastError)?.message || null } : null,
     quota,
     ledger,
     notes: staticInfo.notes || [],
     warnings: staticInfo.warnings || [],
-    lastError: state.adapters?.[id]?.lastError || null,
+    lastError: statusError(state.adapters?.[id]?.lastError),
     live: liveInfo
       ? {
         at: liveInfo.at,
         ok: liveInfo.ok,
         latencyMs: liveInfo.latencyMs,
         cost: liveInfo.cost || null,
-        error: liveInfo.error || null,
+        error: statusError(liveInfo.error),
       }
       : null,
   };
@@ -175,7 +199,8 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
         error: { kind: 'quota', message: 'Skipped live probe: recent quota exhaustion. Use --refresh to recheck.' },
       };
     } else {
-      item.live = await runLiveProbe(id, { config, resolved });
+      const outcome = await runLiveProbe(id, { config, resolved });
+      item.live = { ...outcome, error: statusError(outcome.error) };
     }
   }
   return item;
@@ -259,12 +284,13 @@ export async function probeAll(options = {}) {
   }
   return {
     bridgeHome: options.bridgeHome || undefined,
+    host: BRIDGE_HOST,
     generatedAt: nowIso(),
     order,
     adapters: items.map((item, index) => ({ ...item, order: index + 1 })),
     summary: {
       ready: items.filter((i) => i.ready).map((i) => i.id),
-      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
+      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.id === BRIDGE_HOST ? 'current host' : i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
     },
   };
 }

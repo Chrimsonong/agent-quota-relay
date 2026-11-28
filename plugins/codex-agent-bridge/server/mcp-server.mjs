@@ -6,13 +6,16 @@ import { fileURLToPath } from 'node:url';
 import {
   ADAPTER_IDS,
   BRIDGE_HOME,
+  BRIDGE_HOST,
   CONFIG_PATH,
   RUNS_DIR,
   bridgePaths,
   loadConfig,
   normalizeOrder,
+  saveModels,
 } from '../src/config.mjs';
 import { probeAll, runLiveProbe } from '../src/probe.mjs';
+import { COPILOT_LOGIN_PATTERN, isCopilotLogin, queryCopilotQuota } from '../src/copilot-quota-client.mjs';
 import { formatRun, isTerminal, readRun } from '../src/runner.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
@@ -26,10 +29,12 @@ import {
   writeJsonSync,
 } from '../src/util.mjs';
 import { RUN_LOCK } from '../src/config.mjs';
+import { workspaceStateConflict } from '../src/workspace-lock.mjs';
+import { normalizeStage } from '../src/stage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, '..', 'bin', 'agent-bridge.mjs');
-const VERSION = '0.1.1';
+const VERSION = '0.1.6';
 
 const TOOLS = [
   {
@@ -47,6 +52,18 @@ const TOOLS = [
     },
   },
   {
+    name: 'bridge_copilot_quota',
+    description: 'Query the named GitHub account’s Copilot entitlement via the optional Copilot SDK. No model session is started. Ask the user for the exact GitHub login if it is unknown.',
+    inputSchema: {
+      type: 'object',
+      required: ['login'],
+      properties: {
+        login: { type: 'string', pattern: COPILOT_LOGIN_PATTERN, description: 'Expected GitHub login, checked against the current local sign-in.' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'bridge_run',
     description: 'Delegate a scoped coding or read-only review task to the first usable agent CLI in priority order. Runs detached; returns a run_id immediately if the task is still in progress. Always pass verify commands for write tasks.',
     inputSchema: {
@@ -59,6 +76,17 @@ const TOOLS = [
         verify: { type: 'array', items: { type: 'string' }, description: 'Commands the bridge reruns itself; all must exit 0 for success.' },
         order: { type: 'array', items: { type: 'string', enum: ADAPTER_IDS }, description: 'Override adapter order for this run.' },
         adapter: { type: 'string', enum: ADAPTER_IDS, description: 'Use only this adapter.' },
+        stage: {
+          type: 'object',
+          description: 'Opt into a controller-planned write stage. Requires a clean checkout of the accepted baseline.',
+          required: ['id', 'baseline'],
+          properties: {
+            id: { type: 'string', pattern: '^[A-Za-z0-9._-]+$', maxLength: 80 },
+            baseline: { type: 'string', pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' },
+            handoff: { type: 'string', maxLength: 4000, description: 'Accepted artifacts, verification and assumptions the next adapter needs.' },
+          },
+          additionalProperties: false,
+        },
         model: { type: 'string', description: 'Override model for this run.' },
         timeout_sec: { type: 'number', description: 'Per-attempt timeout in seconds (default 900).' },
         max_attempts: { type: 'number', description: 'Total attempts across adapters (default 4).' },
@@ -92,12 +120,15 @@ const TOOLS = [
   },
   {
     name: 'bridge_config',
-    description: 'Read the bridge configuration or change the adapter priority order.',
+    description: 'Read the host configuration or save adapter order and model preferences.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['get', 'set_order'], description: 'Default get.' },
+        action: { type: 'string', enum: ['get', 'set_order', 'set_models'], description: 'Default get.' },
         order: { type: 'array', items: { type: 'string', enum: ADAPTER_IDS } },
+        adapter: { type: 'string', enum: ADAPTER_IDS },
+        mode: { type: 'string', enum: ['read', 'write'] },
+        models: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 },
       },
       additionalProperties: false,
     },
@@ -119,6 +150,7 @@ function summarizeRun(run) {
     created_at: run.createdAt,
     finished_at: run.finishedAt,
     winner: run.result ? { adapter: run.result.adapter, model: run.result.model } : null,
+    ...(run.request?.stage ? { stage: run.request.stage } : {}),
     error: run.error ? { kind: run.error.kind, message: truncate(run.error.message, 1600) } : null,
     skipped: run.skipped || [],
     attempts: (run.attempts || []).map((a) => ({
@@ -142,7 +174,7 @@ function summarizeRun(run) {
 function runText(run) {
   const summary = summarizeRun(run);
   const lines = [formatRun(run)];
-  if (summary && summary.status === 'running') {
+  if (summary && ['starting', 'running'].includes(summary.status)) {
     lines.push('');
     lines.push(`Still running. Call bridge_wait with run_id=${run.id}.`);
   }
@@ -165,44 +197,87 @@ async function startRun(args) {
   if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
     return textResult(`cwd is not a directory: ${cwd}`, true);
   }
+  const conflict = workspaceStateConflict(cwd, BRIDGE_HOME);
+  if (conflict) return textResult(conflict, true);
   const task = String(args.task || '').trim();
   if (!task) return textResult('task is empty', true);
   if (task.length > 120_000) return textResult('task is too long (max 120000 chars)', true);
+  let stage;
+  try {
+    stage = normalizeStage(args.stage);
+    if (stage && args.mode === 'read') throw new Error('Staged runs require write mode.');
+  } catch (error) {
+    return textResult(error.message, true);
+  }
   const request = {
     id,
     task,
     cwd,
     mode: args.mode === 'read' ? 'read' : 'write',
     verify: Array.isArray(args.verify) ? args.verify.map(String) : [],
-    order: Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order) : undefined,
+    order: stage ? args.order : (Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order) : undefined),
     adapter: args.adapter || undefined,
     model: args.model || undefined,
     timeoutSec: args.timeout_sec,
     maxAttempts: args.max_attempts,
     force: !!args.force,
+    ...(stage ? { stage } : {}),
   };
-  const requestFile = bridgePaths(id).requestFile;
+  const { requestFile, runFile, logDir } = bridgePaths(id);
+  const createdAt = nowIso();
+  const starting = { id, request, status: 'starting', createdAt, updatedAt: createdAt, attempts: [] };
   await writeJson(requestFile, request);
-  const child = spawn(process.execPath, [CLI, 'run', '--request-file', requestFile, '--json'], {
-    cwd,
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: true,
-    env: { ...process.env, AGENT_BRIDGE_HOME: BRIDGE_HOME },
-  });
-  child.unref();
-  const waited = await waitForRun(id, args.wait_seconds ?? 20);
-  if (!waited) {
-    return textResult({
-      run_id: id,
-      status: 'starting',
-      message: 'Run process started. Call bridge_wait to follow it.',
+  await writeJson(runFile, starting);
+
+  async function recordWorkerExit(detail) {
+    const run = await readRun(id) || starting;
+    if (isTerminal(run)) return;
+    const booting = run.status === 'starting';
+    const finishedAt = nowIso();
+    await writeJson(runFile, {
+      ...run,
+      status: booting ? 'failed' : 'interrupted',
+      finishedAt,
+      updatedAt: finishedAt,
+      error: {
+        kind: booting ? 'worker_start' : 'interrupted',
+        message: `Bridge worker exited ${booting ? 'before starting the run' : 'before completing the run'} (${detail}). See worker.stderr.log in the run log directory.`,
+      },
     });
   }
+
+  let child;
+  let stderr;
+  try {
+    fs.mkdirSync(logDir, { recursive: true });
+    stderr = fs.openSync(path.join(logDir, 'worker.stderr.log'), 'a');
+    child = spawn(process.execPath, [CLI, 'run', '--request-file', requestFile, '--json'], {
+      cwd,
+      detached: true,
+      stdio: ['ignore', 'ignore', stderr],
+      windowsHide: true,
+      env: { ...process.env, AGENT_BRIDGE_HOME: BRIDGE_HOME },
+    });
+  } catch (error) {
+    await recordWorkerExit(error.code || 'spawn failed');
+  } finally {
+    if (stderr !== undefined) fs.closeSync(stderr);
+  }
+  if (child) {
+    let launchError;
+    child.once('error', (error) => { launchError = error.code || 'spawn failed'; });
+    child.once('close', (code, signal) => {
+      recordWorkerExit(launchError || signal || `exit code ${code}`).catch(() => {
+        process.stderr.write(`Could not save worker exit for run ${id}.\n`);
+      });
+    });
+    child.unref();
+  }
+  const waited = await waitForRun(id, args.wait_seconds ?? 20);
   return textResult({
-    ...summarizeRun(waited),
-    report: runText(waited),
-  }, waited.status === 'failed');
+    ...summarizeRun(waited || starting),
+    report: runText(waited || starting),
+  }, waited?.status === 'failed');
 }
 
 async function statusTool(args) {
@@ -243,7 +318,15 @@ async function reportTool(args) {
 
 function configTool(args) {
   const action = args.action || 'get';
-  if (action === 'get') return textResult(loadConfig());
+  if (action === 'get') return textResult({ ...loadConfig(), host: BRIDGE_HOST, bridgeHome: BRIDGE_HOME });
+  if (action === 'set_models') {
+    try {
+      const models = saveModels(args.adapter, args.mode, args.models);
+      return textResult({ ok: true, host: BRIDGE_HOST, adapter: args.adapter, mode: args.mode, models });
+    } catch (error) {
+      return textResult(error.message, true);
+    }
+  }
   if (action === 'set_order') {
     const order = normalizeOrder(args.order || []);
     const raw = readJsonSync(CONFIG_PATH, {}) || {};
@@ -259,6 +342,9 @@ async function callTool(name, args) {
   switch (name) {
     case 'bridge_status':
       return statusTool(args || {});
+    case 'bridge_copilot_quota':
+      if (!isCopilotLogin(args?.login)) return textResult('A valid GitHub login is required.', true);
+      return textResult(await queryCopilotQuota(args.login));
     case 'bridge_run':
       return startRun(args || {});
     case 'bridge_wait': {

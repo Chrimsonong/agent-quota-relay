@@ -5,7 +5,7 @@
 .DESCRIPTION
   Copies the plugin from .\plugins\codex-agent-bridge
   into %USERPROFILE%\.config\opencode\agent-bridge\plugin (a copy, not a link),
-  recreates the CLI wrapper, and leaves the state directory
+  and leaves the state directory
   (%USERPROFILE%\.config\opencode\agent-bridge\state) untouched.
 
   The MCP server entry lives in %USERPROFILE%\.config\opencode\opencode.json;
@@ -32,9 +32,8 @@ $nodeMajor = [int](& node -p "process.versions.node.split('.')[0]")
 if ($nodeMajor -lt 20) { throw "Node.js >= 20 is required, found $(& node --version)" }
 if (-not (Test-Path $source)) { throw "Plugin source not found: $source" }
 
-New-Item -ItemType Directory -Force -Path $dest, $state | Out-Null
-
 if (-not $Check) {
+  New-Item -ItemType Directory -Force -Path $dest, $state | Out-Null
   Write-Host "Copying $source -> $target ..."
   New-Item -ItemType Directory -Force -Path $target | Out-Null
   Copy-Item -Path (Join-Path $source '*') -Destination $target -Recurse -Force
@@ -54,7 +53,7 @@ foreach ($rel in $required) {
 
 # Parity check between source and installed copy.
 $diffs = @()
-Get-ChildItem $source -Recurse -File | ForEach-Object {
+Get-ChildItem $source -Recurse -File -Force | ForEach-Object {
   $rel = $_.FullName.Substring($source.Length + 1)
   $other = Join-Path $target $rel
   if (-not (Test-Path $other)) { $diffs += "missing: $rel"; return }
@@ -70,14 +69,13 @@ if ($diffs.Count -gt 0) {
 }
 
 $configPath = Join-Path $env:USERPROFILE '.config\opencode\opencode.json'
-$configText = Get-Content $configPath -Raw -Encoding UTF8
 $serverPath = (Join-Path $target 'server\mcp-server.mjs').Replace('\', '\\')
-$hasEntry = $configText.Contains('mcp-server.mjs')
+$hasEntry = (Test-Path -LiteralPath $configPath) -and
+  ((Get-Content -LiteralPath $configPath -Raw -Encoding UTF8) -match '"agent-bridge"\s*:')
 
 Write-Host ''
 Write-Host "Installed: $target"
 Write-Host "State:     $state"
-Write-Host "Wrapper:   $(Join-Path $dest 'agent-bridge.cmd')"
 Write-Host "MCP entry: $(if ($hasEntry) { 'present in opencode.json' } else { 'MISSING in opencode.json' })"
 if (-not $hasEntry) {
   Write-Host 'Add this under the top-level "mcp" object:' -ForegroundColor Yellow
@@ -86,6 +84,7 @@ if (-not $hasEntry) {
     "type": "local",
     "command": ["node", "$serverPath"],
     "environment": {
+      "AGENT_BRIDGE_HOST": "opencode",
       "AGENT_BRIDGE_HOME": "$($state.Replace('\', '\\'))",
       "COPILOT_CACHE_HOME": "$($env:USERPROFILE.Replace('\', '\\'))\\.copilot-cache"
     },
@@ -94,4 +93,4 @@ if (-not $hasEntry) {
 "@
 }
 Write-Host ''
-Write-Host 'Check: .\agent-bridge.cmd status'
+Write-Host 'Check: open a new OpenCode session and call bridge_status.'

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,6 +28,8 @@ process.env.FAKE_CALL_LOG = CALL_LOG;
 
 const { runTask } = await import('../src/runner.mjs');
 const { acquireWorkspaceWriteLock } = await import('../src/workspace-lock.mjs');
+const { probeAdapter } = await import('../src/probe.mjs');
+const { saveModels } = await import('../src/config.mjs');
 
 const FAKE_SOURCE = [
   "import fs from 'node:fs';",
@@ -101,7 +103,13 @@ const FAKE_SOURCE = [
   "    process.stdout.write(JSON.stringify({ type: 'error', error: { type: 'fake.failure', message: 'fake launched failure' } }) + '\\n');",
   '    process.exit(1);',
   '  }',
-  "  if (mode === 'quota') {",
+  "  if (mode === 'stageone') fs.writeFileSync('accepted.txt', 'stage one result');",
+  "  if (mode === 'stagetwo') {",
+  "    if (fs.readFileSync('accepted.txt', 'utf8') !== 'stage one result' || fs.existsSync('partial.txt')) throw new Error('invalid retry baseline');",
+  "    fs.writeFileSync('finished.txt', 'stage two result');",
+  "  }",
+  "  if (mode === 'stagequota') fs.writeFileSync('partial.txt', 'unfinished');",
+  "  if (mode === 'quota' || mode === 'stagequota') {",
   "    process.stdout.write(JSON.stringify({ type: 'error', error: { type: 'fake.quota', message: '429 rate limit exceeded' } }) + '\\n');",
   '    process.exit(1);',
   '  }',
@@ -170,6 +178,51 @@ function workspace() {
   return tempDir('ab-p0-ws-');
 }
 
+test('staged quota retry keeps the accepted stage and restarts only the failed one', async () => {
+  resetHome();
+  writeConfig(baseAdapters({
+    codebuddy: adapterEntry(fakePath('stageone', 'codebuddy'), ['m1']),
+    qoder: adapterEntry(fakePath('stagequota', 'qoder'), ['m1']),
+    copilot: adapterEntry(fakePath('stagetwo', 'copilot'), ['m1']),
+  }));
+  const cwd = workspace();
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  git('init', '--quiet');
+  git('config', 'commit.gpgsign', 'false');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-qm', 'start');
+  const options = { mode: 'write', verify: ['git diff --check'] };
+  const first = await runTask({
+    ...options, cwd, task: 'Implement phase one', adapter: 'codebuddy',
+    stage: { id: 'one', baseline: git('rev-parse', 'HEAD') },
+  });
+  assert.equal(first.status, 'succeeded', first.error?.message);
+  git('add', 'accepted.txt');
+  git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'accept stage one');
+
+  const stage = { id: 'two', baseline: git('rev-parse', 'HEAD'), handoff: 'Use the accepted artifact accepted.txt.' };
+  const second = { ...options, cwd, task: 'Implement phase two', stage };
+  const failed = await runTask({ ...second, order: ['qoder', 'copilot'] });
+  assert.equal(failed.error.kind, 'quota', failed.error?.message);
+  assert.match(failed.error.message, /clean checkout/);
+  assert.equal(failed.attempts.length, 1);
+  assert.equal(fs.readFileSync(path.join(cwd, 'partial.txt'), 'utf8'), 'unfinished');
+  assert.deepEqual(failed.order, ['qoder', 'copilot']);
+
+  const blocked = await runTask({ ...second, adapter: 'copilot' });
+  assert.equal(blocked.error.kind, 'stage_baseline');
+  assert.equal(blocked.attempts.length, 0);
+
+  const retryCwd = workspace();
+  git('worktree', 'add', '--quiet', '--detach', retryCwd, stage.baseline);
+  const retry = await runTask({ ...second, cwd: retryCwd, adapter: 'copilot' });
+  assert.equal(retry.status, 'succeeded', retry.error?.message);
+  assert.equal(retry.result.adapter, 'copilot');
+  assert.equal(retry.result.verify[0].ok, true);
+  assert.equal(fs.readFileSync(path.join(retryCwd, 'finished.txt'), 'utf8'), 'stage two result');
+  assert.ok(fs.readFileSync(retry.attempts[0].promptFile, 'utf8').includes(stage.handoff));
+  assert.equal(fs.readFileSync(path.join(cwd, 'partial.txt'), 'utf8'), 'unfinished');
+});
+
 function runCli(args, env) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'agent-bridge.mjs'), ...args], {
@@ -222,7 +275,7 @@ test('opencode write runs are unaffected and still pass --auto', async () => {
   writeConfig(baseAdapters({
     opencode: adapterEntry(fakePath('ok', 'opencode'), ['m1']),
   }));
-  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', adapter: 'opencode' });
+  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', verify: ['node --version'], adapter: 'opencode' });
   assert.equal(run.status, 'succeeded', JSON.stringify(run.error));
   assert.equal(run.attempts.length, 1);
   assert.equal(run.attempts[0].adapter, 'opencode');
@@ -238,7 +291,7 @@ test('a failed launched CLI stops the whole run instead of falling back', async 
     qoder: adapterEntry(fakePath('fail', 'qoder'), ['m1', 'm2']),
     codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
   }));
-  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', order: ['qoder', 'codebuddy'] });
+  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', verify: ['node --version'], order: ['qoder', 'codebuddy'] });
 
   assert.equal(run.status, 'failed');
   assert.equal(run.attempts.length, 1, 'no second model or adapter may be tried after a launched failure');
@@ -261,7 +314,7 @@ test('a timed-out launched CLI stops the run and keeps timeout evidence', async 
     qoder: adapterEntry(fakePath('timeout', 'qoder'), ['m1', 'm2']),
     codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
   }));
-  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', order: ['qoder', 'codebuddy'], timeoutSec: 1 });
+  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', verify: ['node --version'], order: ['qoder', 'codebuddy'], timeoutSec: 1 });
 
   assert.equal(run.status, 'failed');
   assert.equal(run.attempts.length, 1);
@@ -306,7 +359,7 @@ test('a quota failure no longer retries another model of the same adapter', asyn
     qoder: adapterEntry(fakePath('quota', 'qoder'), ['m1', 'm2']),
     codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
   }));
-  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', order: ['qoder', 'codebuddy'] });
+  const run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', verify: ['node --version'], order: ['qoder', 'codebuddy'] });
 
   assert.equal(run.status, 'failed');
   assert.equal(run.attempts.length, 1);
@@ -335,7 +388,7 @@ test('an unavailable invocation (CLI never launched) still falls back', async ()
   process.env.PATH = '';
   let run;
   try {
-    run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', order: ['opencode', 'codebuddy'] });
+    run = await runTask({ task: 'fix it', cwd: workspace(), mode: 'write', verify: ['echo fixture-check'], order: ['opencode', 'codebuddy'] });
   } finally {
     for (const [key, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[key];
@@ -361,7 +414,7 @@ test('write runs serialize per workspace across different AGENT_BRIDGE_HOME valu
   const release = await acquireWorkspaceWriteLock(ws);
   try {
     const child = await runCli(
-      ['run', '--task', 'blocked write', '--cwd', ws, '--json'],
+      ['run', '--task', 'blocked write', '--cwd', ws, '--verify', 'node --version', '--json'],
       { ...process.env, AGENT_BRIDGE_HOME: home2 },
     );
     assert.notEqual(child.code, 0, child.stderr);
@@ -437,4 +490,76 @@ test('read runs do not take the workspace write lock', async () => {
   } finally {
     await release();
   }
+});
+
+test('status keeps historic provider payloads out of cooldown, quota and error output', async () => {
+  resetHome();
+  writeConfig(baseAdapters({
+    codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
+  }));
+  const at = new Date().toISOString();
+  const resetAt = new Date(Date.now() + 60_000).toISOString();
+  const payload = 'synthetic-private-marker\n' + '{"event":"provider-output"}\n'.repeat(80);
+  const error = { kind: 'quota', message: payload, at, resetAt, details: payload };
+  fs.writeFileSync(path.join(TEST_HOME, 'state.json'), JSON.stringify({
+    adapters: {
+      codebuddy: {
+        staticCache: { at, data: { auth: 'ok' } },
+        cooldownKind: 'quota', cooldownUntil: resetAt, lastError: error,
+        quota: { status: 'exhausted', observedAt: at, resetAt, note: payload },
+        live: { at, ok: false, latencyMs: 5, error },
+      },
+    },
+  }));
+  const status = await probeAdapter('codebuddy');
+  assert.equal(status.ready, false);
+  assert.equal(status.quota.status, 'exhausted');
+  assert.equal(status.quota.resetAt, resetAt);
+  assert.equal(status.lastError.kind, 'quota');
+  assert.equal(status.live.error.kind, 'quota');
+  assert.doesNotMatch(JSON.stringify(status), /synthetic-private-marker|provider-output/);
+});
+
+test('a write request with no verification command never launches an adapter', async () => {
+  resetHome();
+  writeConfig(baseAdapters({
+    codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
+  }));
+  const run = await runTask({
+    task: 'write a file', cwd: workspace(), mode: 'write', adapter: 'codebuddy', verify: ['  '],
+  });
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error.kind, 'input');
+  assert.match(run.error.message, /verification command/i);
+  assert.equal(run.attempts.length, 0);
+  assert.deepEqual(readCalls(), []);
+});
+
+test('saved write model is used at dispatch while a declared host cannot dispatch to itself', async () => {
+  resetHome();
+  writeConfig(baseAdapters({ codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['initial']) }));
+  saveModels('codebuddy', 'write', ['new-model']);
+  const ws = workspace();
+  const run = await runTask({ task: 'write', cwd: ws, adapter: 'codebuddy', verify: ['node --version'] });
+  assert.equal(run.result?.model, 'new-model', JSON.stringify(run.error));
+  assert.ok(readCalls().some(({ args }) => args.includes('new-model')));
+  const child = await runCli(
+    ['run', '--task', 'self dispatch', '--cwd', ws, '--adapter', 'codebuddy', '--verify', 'node --version', '--force', '--json'],
+    { ...process.env, AGENT_BRIDGE_HOST: 'codebuddy', AGENT_BRIDGE_HOME: TEST_HOME },
+  );
+  const blocked = JSON.parse(child.stdout);
+  assert.equal(blocked.status, 'failed');
+  assert.equal(blocked.attempts.length, 0);
+  assert.match(blocked.skipped[0].reason, /current host/i);
+});
+
+test('direct runs reject a cwd inside the bridge state before starting an adapter', async () => {
+  resetHome();
+  const work = path.join(TEST_HOME, 'accidental-workspace');
+  fs.mkdirSync(work);
+  const run = await runTask({ task: 'read', cwd: work, mode: 'read', adapter: 'codebuddy' });
+  assert.equal(run.error.kind, 'input');
+  assert.match(run.error.message, /AGENT_BRIDGE_HOME must be separate/);
+  assert.equal(run.attempts.length, 0);
+  assert.deepEqual(readCalls(), []);
 });

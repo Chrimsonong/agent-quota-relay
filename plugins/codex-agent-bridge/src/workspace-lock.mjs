@@ -43,6 +43,30 @@ export function workspaceLockKey(cwd) {
   return crypto.createHash('sha256').update(canonicalWorkspacePath(cwd)).digest('hex');
 }
 
+function canonicalPathWithMissingTail(target) {
+  const absolute = path.resolve(target);
+  try {
+    return canonicalWorkspacePath(absolute);
+  } catch (error) {
+    const parent = path.dirname(absolute);
+    if (error.cause?.code !== 'ENOENT' || parent === absolute) throw error;
+    const name = path.basename(absolute);
+    return path.join(canonicalPathWithMissingTail(parent), process.platform === 'win32' ? name.toLowerCase() : name);
+  }
+}
+
+export function workspaceStateConflict(cwd, stateDir) {
+  const workspace = canonicalWorkspacePath(cwd);
+  const state = canonicalPathWithMissingTail(stateDir);
+  function within(parent, child) {
+    const relative = path.relative(parent, child);
+    return relative === '' || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`));
+  }
+  return within(workspace, state) || within(state, workspace)
+    ? 'Task cwd and AGENT_BRIDGE_HOME must be separate directories. Use sibling folders so bridge logs and state stay outside the task workspace.'
+    : null;
+}
+
 async function acquireWindowsNamedPipeLock(cwd, key) {
   const pipePath = `\\\\.\\pipe\\agent-bridge-write-${key}`;
   const server = net.createServer((socket) => {

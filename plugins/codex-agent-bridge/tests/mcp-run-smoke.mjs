@@ -114,7 +114,7 @@ try {
     console.log(`run_id: ${runId} status: ${run.json?.status}`);
     let final = run.json;
     const deadline = Date.now() + 6 * 60_000;
-    while (final && ['running', 'queued'].includes(final.status) && Date.now() < deadline) {
+    while (final && ['starting', 'running', 'queued'].includes(final.status) && Date.now() < deadline) {
       await sleep(3000);
       const waited = parseToolResult(await request('tools/call', {
         name: 'bridge_wait',

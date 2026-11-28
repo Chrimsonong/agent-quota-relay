@@ -3,9 +3,8 @@
   Register the local Agent Bridge marketplace with Codex and install the plugin.
 
 .DESCRIPTION
-  Idempotent: re-running refreshes the installed copy from
-  .. Use -Reinstall to remove and add the plugin
-  again after changing plugin code (the plugin cache is a copy, not a link).
+  Re-running asks Codex to install the version declared by the local marketplace.
+  -Reinstall is retained for compatibility and uses the same update path.
 
 .EXAMPLE
   .\install.ps1
@@ -40,16 +39,13 @@ $nodeMajor = [int](& node -p "process.versions.node.split('.')[0]")
 if ($nodeMajor -lt 20) {
   throw "Node.js >= 20 is required, found $(& node --version)"
 }
+$manifest = Join-Path $root 'plugins\codex-agent-bridge\.codex-plugin\plugin.json'
+$expectedVersion = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).version
+if (-not $expectedVersion) { throw 'Plugin manifest has no version.' }
 
 Write-Host "Registering marketplace from $root ..."
 & codex plugin marketplace add $root | Out-Host
 Assert-LastExitCode 'codex plugin marketplace add'
-
-if ($Reinstall) {
-  Write-Host "Removing existing plugin install ..."
-  & codex plugin remove "$pluginName@$marketplaceName" 2>$null | Out-Host
-  Assert-LastExitCode 'codex plugin remove'
-}
 
 Write-Host "Installing plugin ..."
 & codex plugin add "$pluginName@$marketplaceName" | Out-Host
@@ -57,8 +53,13 @@ Assert-LastExitCode 'codex plugin add'
 
 Write-Host ''
 Write-Host 'Verifying ...'
-& codex plugin list | Select-String -Pattern $pluginName | Out-Host
+$installedPlugins = & codex plugin list --marketplace $marketplaceName
 Assert-LastExitCode 'codex plugin list'
+$pluginId = [regex]::Escape("$pluginName@$marketplaceName")
+$version = [regex]::Escape($expectedVersion)
+$installed = $installedPlugins | Select-String -Pattern "^\s*$pluginId\s+installed,\s+enabled\s+$version(?:\s|$)"
+if (-not $installed) { throw "Codex did not report $pluginName $expectedVersion as installed and enabled." }
+$installed | Out-Host
 & codex mcp list | Select-String -Pattern 'agent-bridge' | Out-Host
 Assert-LastExitCode 'codex mcp list'
 

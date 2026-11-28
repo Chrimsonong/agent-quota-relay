@@ -12,6 +12,11 @@ export const RUNS_DIR = path.join(BRIDGE_HOME, 'runs');
 export const LOGS_DIR = path.join(BRIDGE_HOME, 'logs');
 export const CACHE_DIR = path.join(BRIDGE_HOME, 'cache');
 export const RUN_LOCK = path.join(BRIDGE_HOME, 'run.lock');
+const openCodeState = path.join(os.homedir(), '.config', 'opencode', 'agent-bridge', 'state');
+const sameHome = process.platform === 'win32'
+  ? BRIDGE_HOME.toLowerCase() === openCodeState.toLowerCase()
+  : BRIDGE_HOME === openCodeState;
+export const BRIDGE_HOST = process.env.AGENT_BRIDGE_HOST?.trim().toLowerCase() || (sameHome ? 'opencode' : null);
 
 export const ADAPTER_IDS = ['opencode', 'qoder', 'codebuddy', 'copilot', 'trae'];
 
@@ -114,6 +119,26 @@ export function loadConfig({ createIfMissing = true } = {}) {
   return config;
 }
 
+export function saveModels(adapter, mode, models) {
+  if (!ADAPTER_IDS.includes(adapter)) throw new Error('Choose a known adapter.');
+  if (mode !== 'read' && mode !== 'write') throw new Error('Choose read or write mode.');
+  if (!Array.isArray(models) || models.length < 1 || models.length > 20 ||
+      models.some((model) => typeof model !== 'string' || model.length > 256 ||
+        !model.trim() || /^-/.test(model.trim()) || /[\x00-\x1f\x7f]/.test(model))) {
+    throw new Error('Provide 1–20 valid model identifiers.');
+  }
+  const selected = [...new Set(models.map((model) => model.trim()))];
+  const stored = readJsonSync(CONFIG_PATH, null);
+  if (!stored && fs.existsSync(CONFIG_PATH)) throw new Error('Cannot read existing configuration.');
+  const raw = stored || {};
+  raw.adapters ||= {};
+  raw.adapters[adapter] ||= {};
+  raw.adapters[adapter].models ||= {};
+  raw.adapters[adapter].models[mode] = selected;
+  writeJsonSync(CONFIG_PATH, raw);
+  return selected;
+}
+
 export function normalizeOrder(order) {
   const seen = new Set();
   const out = [];
@@ -185,6 +210,7 @@ function jsOrExe(file) {
 }
 
 export function resolveAdapterBin(id, config) {
+  if (id === BRIDGE_HOST) return { available: false, reason: 'adapter matches the current host' };
   const cfg = config.adapters?.[id] || {};
   if (cfg.enabled === false) return { available: false, reason: 'disabled in config' };
   let file = null;

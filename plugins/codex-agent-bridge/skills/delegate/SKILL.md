@@ -23,6 +23,13 @@ writes code or reads files; it never gets the last word.
 4. Use `mode: "read"` for reviews and explicitly scope tool permissions.
    The bridge skips OpenCode in this mode because its CLI may still write.
 
+## Low-quota stages (opt-in)
+
+1. Before dispatch, plan each stage's deliverable, verification, preferred CLI and backup. Reserve capable adapters for hard-to-split stages. Reassess after each stage and keep the same adapter when it can finish the next one. Treat unknown quota as unknown.
+2. Dispatch one write stage at a time using `stage: { id, baseline, handoff? }`. Set `baseline` to the full commit ID of clean Git HEAD at the workspace root. Use `adapter` to pin the CLI or `order` for preflight alternatives.
+3. Review `bridge_report`, inspect the diff and rerun critical checks. Commit accepted work locally before dispatching the next stage. Pass the commit as the next baseline and summarize accepted artifacts, checks, assumptions and external effects in `handoff`.
+4. If a launched CLI hits quota, inspect its evidence and confirm external state before retrying. Use a clean checkout of the same baseline, keep the same stage ID, task and checks, and select the backup adapter. Preserve the failed checkout for inspection.
+
 ## Writing the task
 
 Give the delegated CLI a self-contained brief. It does not see this
@@ -105,7 +112,8 @@ quota.
 
 | Tool | Use |
 |---|---|
-| `bridge_status` | Probe installation, auth, quota, cooldown, order. `live: true` sends one tiny real request (costs quota) and is the only reliable quota check. |
+| `bridge_status` | Probe installation, auth, quota signals, cooldown, and order. Use `live: true` only when a real model request is appropriate. |
+| `bridge_copilot_quota` | Look up Copilot account entitlements with the optional SDK. Use the user's confirmed GitHub login. An unavailable lookup means the balance is unknown. |
 | `bridge_run` | Start a delegated task. Returns `run_id` and waits briefly. |
 | `bridge_wait` | Follow a running task; returns progress or the finished run. |
 | `bridge_report` | Full evidence: attempts, verification output, changed files, cost, logs. |

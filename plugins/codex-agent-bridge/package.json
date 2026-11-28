@@ -1,9 +1,9 @@
 {
   "name": "codex-agent-bridge",
-  "version": "0.1.1",
+  "version": "0.1.6",
   "private": true,
   "type": "module",
-  "description": "Delegate scoped coding and verification work from Codex to local agent CLIs.",
+  "description": "Delegate coding and verification work across local agent CLIs using their existing quotas and plans.",
   "bin": {
     "agent-bridge": "./bin/agent-bridge.mjs"
   },
@@ -11,7 +11,7 @@
     "status": "node ./bin/agent-bridge.mjs status",
     "status:live": "node ./bin/agent-bridge.mjs status --live",
     "doctor": "node ./bin/agent-bridge.mjs doctor",
-    "test": "node --test tests/bridge.test.mjs",
+    "test": "node --test",
     "test:mcp": "node tests/mcp-handshake.mjs"
   },
   "engines": {
