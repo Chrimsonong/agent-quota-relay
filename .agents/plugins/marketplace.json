@@ -1,0 +1,20 @@
+{
+  "name": "codex-agent-bridge-local",
+  "interface": {
+    "displayName": "Agent Bridge (local)"
+  },
+  "plugins": [
+    {
+      "name": "codex-agent-bridge",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-agent-bridge"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

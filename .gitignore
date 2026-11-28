@@ -1,0 +1,25 @@
+# Local project records and generated releases
+/docs/
+/benchmarks/
+/backups/
+/releases/
+/staged-global-rules/
+
+# Agent state, task evidence and credentials
+**/.codex/
+**/.opencode/
+**/runs/
+**/logs/
+**/node_modules/
+**/request.json
+**/run.json
+**/state.json
+**/ledger.jsonl
+**/run.lock
+**/.env
+**/.env.*
+**/*.log
+**/*.pem
+**/*.key
+**/*.pfx
+**/*.zip

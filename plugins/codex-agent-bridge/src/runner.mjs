@@ -1,0 +1,780 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import {
+  bridgePaths,
+  loadConfig,
+  orderForMode,
+  resolveAdapterBin,
+} from './config.mjs';
+import { ADAPTERS, buildInvocation, parseInvocationOutput } from './adapters.mjs';
+import { probeAdapter } from './probe.mjs';
+import {
+  applyFailureToState,
+  cooldownActive,
+  loadState,
+  recordLedger,
+  setLastRunId,
+  updateAdapterState,
+} from './state.mjs';
+import {
+  acquireFileLock,
+  ensureDir,
+  formatDuration,
+  isGitRepo,
+  newId,
+  nowIso,
+  readJson,
+  runCommandCapture,
+  runProcess,
+  sha256,
+  truncate,
+  writeJson,
+} from './util.mjs';
+import { RUN_LOCK, RUNS_DIR } from './config.mjs';
+import { acquireWorkspaceWriteLock } from './workspace-lock.mjs';
+
+const MAX_INLINE_TEXT = 20_000;
+const MAX_VERIFY_TEXT = 12_000;
+const SNAPSHOT_LIMIT = 5000;
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', 'coverage', '.next', 'target', '.cache']);
+
+const DANGEROUS_VERIFY_RE = /(?:^|\s)(?:git\s+push|rm\s+-rf|Remove-Item\s+.*-Recurse|format\s+[a-z]:|shutdown\b|Stop-Computer\b)/i;
+
+function clip(text, max = MAX_INLINE_TEXT) {
+  return truncate(typeof text === 'string' ? text : '', max);
+}
+
+function buildPrompt({ request, mode, verify, priorFailures }) {
+  const lines = [];
+  lines.push('You are a coding worker delegated by Codex. Codex owns the plan, the review and the final decision.');
+  lines.push(`Workspace: ${request.cwd}`);
+  lines.push('');
+  lines.push('## Task');
+  lines.push(request.task.trim());
+  lines.push('');
+  lines.push('## Rules');
+  lines.push('- Work only inside the workspace above. Do not touch files outside it.');
+  lines.push('- Do not push, publish, create releases, or rewrite git history. Do not delete files outside the workspace.');
+  lines.push('- Do not read or write credentials, tokens, .env secrets, or key material.');
+  lines.push('- Keep the change minimal and scoped. Do not refactor unrelated code.');
+  if (mode === 'read') {
+    lines.push('- This is a READ-ONLY review. Do not modify, create, or delete any file. Report findings only.');
+  } else {
+    lines.push('- Implement the change, then run the verification commands below yourself.');
+  }
+  if (verify.length > 0) {
+    lines.push('');
+    lines.push('## Verification commands (Codex will rerun these independently)');
+    for (const command of verify) lines.push(`- \`${command}\``);
+  } else if (mode === 'write') {
+    lines.push('');
+    lines.push('## Verification');
+    lines.push('No verification command was supplied by the delegator. Be explicit about what you inspected or ran, and do not claim more than you verified.');
+  }
+  lines.push('');
+  lines.push('## Final report');
+  lines.push('- Files changed (or "none" for review) and why.');
+  lines.push('- Commands run, with the real result of each.');
+  lines.push('- Risks, blockers, or anything Codex must double-check.');
+  if (priorFailures?.length) {
+    lines.push('');
+    lines.push('## Previous failed attempts');
+    lines.push('Fix the remaining problem. Do not repeat the same mistake.');
+    for (const failure of priorFailures.slice(-3)) {
+      lines.push(`### ${failure.adapter} / ${failure.model} — ${failure.kind}`);
+      lines.push(clip(failure.message, 2500));
+    }
+  }
+  return lines.join('\n');
+}
+
+async function git(args, cwd, timeoutMs = 20_000) {
+  return runProcess({ command: 'git', args, cwd, timeoutMs, maxOutputBytes: 512 * 1024 });
+}
+
+function parsePorcelainPaths(text) {
+  const paths = new Set();
+  for (const line of String(text || '').split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let value = line.slice(3).trim();
+    if (!value) continue;
+    if (value.includes(' -> ')) value = value.split(' -> ').pop();
+    const unquoted = value.replace(/^"(.*)"$/, '$1');
+    paths.add(unquoted);
+  }
+  return [...paths];
+}
+
+async function scanTree(root) {
+  const out = {};
+  let count = 0;
+  async function walk(dir, depth) {
+    if (depth > 5 || count >= SNAPSHOT_LIMIT) return;
+    let entries;
+    try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (count >= SNAPSHOT_LIMIT) return;
+      if (entry.name === '.git' || SKIP_DIRS.has(entry.name)) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const stat = await fsp.stat(full);
+          out[path.relative(root, full).replace(/\\/g, '/')] = { size: stat.size, mtimeMs: Math.round(stat.mtimeMs) };
+          count += 1;
+        } catch {
+          // ignore unreadable files
+        }
+      }
+    }
+  }
+  await walk(root, 0);
+  return out;
+}
+
+export async function captureEvidence(cwd) {
+  if (!isGitRepo(cwd)) {
+    return { git: false, files: await scanTree(cwd), at: nowIso() };
+  }
+  const [branch, head, upstreamName, upstreamSha, status, diffStat, diffText] = await Promise.all([
+    git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd),
+    git(['rev-parse', 'HEAD'], cwd),
+    git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], cwd),
+    git(['rev-parse', '@{u}'], cwd),
+    // -uall expands untracked directories into individual files. Without it git
+    // reports one "dir/" entry, so files newly written inside an already
+    // untracked directory never show up as changed.
+    git(['status', '--porcelain=v1', '-uall'], cwd),
+    git(['diff', '--stat'], cwd),
+    // Hash the tracked working-tree diff so a second edit of an already-dirty
+    // file is still detected, which plain status/mtime comparison would miss.
+    git(['diff', 'HEAD'], cwd),
+  ]);
+  const evidence = {
+    git: true,
+    at: nowIso(),
+    branch: branch.code === 0 ? branch.stdout.trim() : null,
+    head: head.code === 0 ? head.stdout.trim() : null,
+    upstream: upstreamName.code === 0 ? upstreamName.stdout.trim() : null,
+    upstreamSha: upstreamSha.code === 0 ? upstreamSha.stdout.trim() : null,
+    status: status.code === 0 ? status.stdout : '',
+    changedFiles: status.code === 0 ? parsePorcelainPaths(status.stdout) : [],
+    diffStat: diffStat.code === 0 ? diffStat.stdout : '',
+    diffHash: diffText.code === 0 ? sha256(diffText.stdout) : null,
+  };
+  // An unborn HEAD (repository without commits) makes `git diff HEAD` fail, so
+  // there is no content hash to compare. Keep a stat snapshot as a second
+  // source of truth so files edited during the run are still detected.
+  if (evidence.diffHash === null) evidence.files = await scanTree(cwd);
+  return evidence;
+}
+
+function diffTrees(beforeFiles, afterFiles) {
+  const changed = [];
+  for (const [file, meta] of Object.entries(afterFiles)) {
+    const old = beforeFiles[file];
+    if (!old || old.size !== meta.size || old.mtimeMs !== meta.mtimeMs) changed.push(file);
+  }
+  for (const file of Object.keys(beforeFiles)) {
+    if (!afterFiles[file]) changed.push(file);
+  }
+  return changed;
+}
+
+export function compareEvidence(before, after) {
+  if (!before || !after) return { changedFiles: [], changedDuringRun: [], pushDetected: false };
+  const pushDetected = !!(before.git && after.git && before.upstreamSha && after.upstreamSha && before.upstreamSha !== after.upstreamSha);
+  if (before.git && after.git) {
+    const beforeFiles = before.changedFiles || [];
+    const afterFiles = after.changedFiles || [];
+    const changedDuringRun = afterFiles.filter((file) => !beforeFiles.includes(file));
+    let contentChanged = before.diffHash !== after.diffHash;
+    // No content hash (e.g. unborn HEAD): fall back to the stat snapshots so
+    // edits to already-untracked files are not silently ignored.
+    if (before.diffHash == null && after.diffHash == null && before.files && after.files) {
+      const fromTree = diffTrees(before.files, after.files);
+      for (const file of fromTree) {
+        if (!changedDuringRun.includes(file)) changedDuringRun.push(file);
+      }
+      contentChanged = fromTree.length > 0;
+    }
+    return {
+      // Files still dirty at the end, for review context.
+      changedFiles: [...new Set([...afterFiles, ...changedDuringRun])],
+      // Files that were clean (or absent) before the attempt.
+      changedDuringRun,
+      contentChanged,
+      branchChanged: before.branch !== after.branch,
+      pushDetected,
+      upstreamBefore: before.upstreamSha,
+      upstreamAfter: after.upstreamSha,
+    };
+  }
+  const changed = diffTrees(before.files || {}, after.files || {});
+  return { changedFiles: changed, changedDuringRun: changed, contentChanged: changed.length > 0, pushDetected: false };
+}
+
+async function writeLog(file, content) {
+  await fsp.writeFile(file, content ?? '', 'utf8');
+}
+
+async function runVerification({ commands, cwd, logDir, attemptIndex, timeoutSec, run }) {
+  const results = [];
+  for (let i = 0; i < commands.length; i += 1) {
+    const command = commands[i];
+    if (DANGEROUS_VERIFY_RE.test(command)) {
+      results.push({
+        command,
+        ok: false,
+        code: null,
+        timedOut: false,
+        durationMs: 0,
+        stdout: '',
+        stderr: 'Refused by Agent Bridge policy: destructive or push command in verification list.',
+      });
+      continue;
+    }
+    const startedAt = Date.now();
+    const result = await runCommandCapture(command, {
+      cwd,
+      timeoutMs: Math.max(10, Number(timeoutSec) || 300) * 1000,
+    });
+    const entry = {
+      command,
+      ok: result.code === 0 && !result.timedOut,
+      code: result.code,
+      timedOut: !!result.timedOut,
+      durationMs: Date.now() - startedAt,
+      stdout: clip(result.stdout, MAX_VERIFY_TEXT),
+      stderr: clip(result.stderr, MAX_VERIFY_TEXT),
+    };
+    await writeLog(
+      path.join(logDir, `verify-${attemptIndex}-${i + 1}.log`),
+      `$ ${command}\n\nexit=${entry.code} timedOut=${entry.timedOut}\n\n--- stdout ---\n${result.stdout}\n\n--- stderr ---\n${result.stderr}`,
+    );
+    results.push(entry);
+    if (typeof run._onUpdate === 'function') run._onUpdate(run);
+  }
+  return results;
+}
+
+function verificationFailed(results) {
+  return results.filter((r) => !r.ok);
+}
+
+function failureSummary(attempts) {
+  return attempts
+    .filter((a) => a.status === 'failed')
+    .map((a) => ({
+      adapter: a.adapter,
+      model: a.model,
+      kind: a.error?.kind || 'task',
+      message: clip([a.error?.message, ...(a.verify || []).filter((v) => !v.ok).map((v) => `verify failed: ${v.command}\n${v.stderr || v.stdout}`)].filter(Boolean).join('\n'), 3000),
+    }));
+}
+
+async function markStaleRuns() {
+  let dirs = [];
+  try { dirs = await fsp.readdir(RUNS_DIR); } catch { return; }
+  for (const dir of dirs) {
+    const file = path.join(RUNS_DIR, dir, 'run.json');
+    const run = await readJson(file, null);
+    if (!run || run.status !== 'running') continue;
+    run.status = 'interrupted';
+    run.error = { kind: 'interrupted', message: 'Bridge process stopped before this run completed.' };
+    run.finishedAt = nowIso();
+    run.updatedAt = nowIso();
+    await writeJson(file, run);
+  }
+}
+
+function normalizeRequest(request, config) {
+  const mode = request.mode === 'read' ? 'read' : 'write';
+  const cwd = path.resolve(request.cwd || process.cwd());
+  let order = orderForMode(config, mode, request.order);
+  if (request.adapter) order = [String(request.adapter).toLowerCase()];
+  const timeoutSec = Number(request.timeoutSec) > 0 ? Number(request.timeoutSec) : Number(config.policy.timeoutSec) || 900;
+  const maxAttempts = Number(request.maxAttempts) > 0 ? Number(request.maxAttempts) : Number(config.policy.maxAttempts) || 4;
+  return {
+    id: request.id || newId('run'),
+    task: String(request.task || '').trim(),
+    cwd,
+    mode,
+    order,
+    verify: Array.isArray(request.verify) ? request.verify.map(String).filter(Boolean) : [],
+    model: request.model ? String(request.model) : null,
+    adapter: request.adapter ? String(request.adapter).toLowerCase() : null,
+    timeoutSec,
+    maxAttempts,
+    maxPromptChars: Number(config.policy.maxPromptChars) || 120_000,
+  };
+}
+
+export async function runTask(input, { onUpdate } = {}) {
+  const config = loadConfig();
+  const request = normalizeRequest(input, config);
+  const paths = bridgePaths(request.id);
+  await ensureDir(paths.logDir);
+  await ensureDir(paths.runDir);
+
+  const run = {
+    id: request.id,
+    status: 'running',
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    finishedAt: null,
+    request: { ...request },
+    order: request.order,
+    attempts: [],
+    skipped: [],
+    preflight: [],
+    evidence: {},
+    result: null,
+    error: null,
+    _onUpdate: onUpdate,
+  };
+
+  if (!request.task) {
+    run.status = 'failed';
+    run.error = { kind: 'input', message: 'task is empty' };
+    await writeJson(paths.runFile, run);
+    return run;
+  }
+  if (!fs.existsSync(request.cwd)) {
+    run.status = 'failed';
+    run.error = { kind: 'input', message: `cwd does not exist: ${request.cwd}` };
+    await writeJson(paths.runFile, run);
+    return run;
+  }
+  if (request.task.length > request.maxPromptChars) {
+    run.status = 'failed';
+    run.error = { kind: 'input', message: `task is too long (${request.task.length} > ${request.maxPromptChars})` };
+    await writeJson(paths.runFile, run);
+    return run;
+  }
+
+  let releaseHost = null;
+  let releaseWorkspace = null;
+  try {
+    releaseHost = await acquireFileLock(RUN_LOCK, { timeoutMs: 10_000, label: 'agent-bridge run' });
+  } catch (error) {
+    run.status = 'failed';
+    run.error = { kind: 'busy', message: String(error?.message ?? error) };
+    await writeJson(paths.runFile, run);
+    return run;
+  }
+
+  try {
+    // Write runs are serialized per workspace across hosts that share the
+    // directory but use different AGENT_BRIDGE_HOME values. Read runs are not
+    // affected because they do not modify the workspace.
+    if (request.mode === 'write') {
+      try {
+        releaseWorkspace = await acquireWorkspaceWriteLock(request.cwd);
+      } catch (error) {
+        const busy = error?.code === 'WORKSPACE_BUSY';
+        run.status = 'failed';
+        run.error = {
+          kind: busy ? 'busy' : 'internal',
+          message: busy
+            ? `Workspace write lock busy: another bridge run is already writing to ${request.cwd}. ${error?.message ?? error}`
+            : `Workspace write lock unavailable; refusing to start write work. ${error?.message ?? error}`,
+        };
+        run.finishedAt = nowIso();
+        run.updatedAt = nowIso();
+        delete run._onUpdate;
+        await writeJson(paths.runFile, run);
+        return run;
+      }
+    }
+    await markStaleRuns();
+    await writeJson(paths.runFile, run);
+    setLastRunId(run.id);
+
+    run.evidence.before = await captureEvidence(request.cwd);
+    await writeJson(paths.runFile, run);
+
+    // Preflight is deliberately sequential: probe functions update the shared state file.
+    for (const id of request.order) {
+      // OpenCode read runs are disabled for this release: skip before any probe,
+      // even for an explicit adapter or --force. Write runs are unaffected.
+      if (request.mode === 'read' && id === 'opencode') {
+        run.skipped.push({ adapter: id, reason: 'read mode: opencode is not probed or used for read runs' });
+        continue;
+      }
+      const cfg = config.adapters?.[id];
+      if (!cfg || cfg.enabled === false) {
+        run.skipped.push({ adapter: id, reason: 'disabled in config' });
+        continue;
+      }
+      if (!ADAPTERS[id]) {
+        run.skipped.push({ adapter: id, reason: 'unknown adapter' });
+        continue;
+      }
+      const resolved = resolveAdapterBin(id, config);
+      if (!resolved.available) {
+        run.skipped.push({ adapter: id, reason: resolved.reason });
+        continue;
+      }
+      const cooldown = cooldownActive(id);
+      if (cooldown && !input.force) {
+        run.skipped.push({ adapter: id, reason: `cooldown:${cooldown.kind} until ${cooldown.until}` });
+        continue;
+      }
+      let probe;
+      try {
+        probe = await probeAdapter(id, { config });
+      } catch (error) {
+        run.skipped.push({ adapter: id, reason: `probe failed: ${error?.message ?? error}` });
+        continue;
+      }
+      run.preflight.push({
+        adapter: id,
+        ready: probe.ready,
+        auth: probe.auth,
+        quota: probe.quota.status,
+        version: probe.version,
+        cooldown: probe.cooldown,
+      });
+      if (!probe.installed) {
+        run.skipped.push({ adapter: id, reason: 'not installed' });
+        continue;
+      }
+      if (probe.auth === 'missing' && !input.force) {
+        run.skipped.push({ adapter: id, reason: 'not authenticated' });
+        continue;
+      }
+      if (probe.quota.status === 'exhausted' && !input.force) {
+        run.skipped.push({ adapter: id, reason: `quota exhausted${probe.quota.resetAt ? ` until ${probe.quota.resetAt}` : ''}` });
+      }
+    }
+
+    const candidates = request.order.filter((id) => !run.skipped.some((s) => s.adapter === id));
+    run.updatedAt = nowIso();
+    await writeJson(paths.runFile, run);
+
+    if (candidates.length === 0) {
+      run.status = 'failed';
+      run.error = { kind: 'no_adapter', message: 'No adapter is currently usable. Inspect skipped reasons and run status --live.' };
+      run.finishedAt = nowIso();
+      await writeJson(paths.runFile, run);
+      return run;
+    }
+
+    let attemptIndex = 0;
+    let stopAll = false;
+    let lastFailure = null;
+    let launchedFailureStopped = false;
+
+    for (const id of candidates) {
+      if (stopAll) break;
+      const adapter = ADAPTERS[id];
+      const adapterConfig = config.adapters?.[id] || {};
+      const modelList = request.model
+        ? [request.model]
+        : (adapterConfig.models?.[request.mode] || adapterConfig.models?.write || [adapter.smokeModel]).filter(Boolean);
+
+      for (const model of modelList) {
+        if (attemptIndex >= request.maxAttempts) { stopAll = true; break; }
+        const priorFailures = failureSummary(run.attempts);
+        const prompt = buildPrompt({
+          request,
+          mode: request.mode,
+          verify: request.verify,
+          priorFailures,
+        });
+        const promptFile = path.join(paths.logDir, `prompt-attempt-${attemptIndex + 1}.md`);
+        await writeLog(promptFile, prompt);
+
+        const attempt = {
+          index: attemptIndex + 1,
+          adapter: id,
+          model,
+          status: 'running',
+          startedAt: nowIso(),
+          finishedAt: null,
+          durationMs: null,
+          promptFile,
+          log: {},
+          result: null,
+          verify: [],
+          evidence: null,
+          error: null,
+        };
+        run.attempts.push(attempt);
+        run.updatedAt = nowIso();
+        await writeJson(paths.runFile, run);
+        if (typeof onUpdate === 'function') onUpdate(run);
+
+        const attemptBefore = await captureEvidence(request.cwd);
+        const usageFile = id === 'copilot'
+          ? path.join(paths.logDir, `copilot-usage-${attemptIndex + 1}.json`)
+          : null;
+        const invocation = buildInvocation(id, {
+          config,
+          mode: request.mode,
+          model,
+          cwd: request.cwd,
+          prompt,
+          usageFile,
+        });
+
+        let result;
+        let launched = false;
+        if (invocation.error) {
+          result = {
+            adapter: id, model, mode: request.mode, ok: false, code: null, timedOut: false,
+            durationMs: 0, sessionId: null, text: '', cost: {}, usage: {}, error: invocation.error, meta: {},
+          };
+        } else {
+          const startedAt = Date.now();
+          const proc = await runProcess({
+            command: invocation.resolved.command,
+            args: invocation.args,
+            cwd: request.cwd,
+            stdin: adapter.stdin ? prompt : undefined,
+            timeoutMs: request.timeoutSec * 1000,
+            maxOutputBytes: config.policy.maxOutputBytes || 8 * 1024 * 1024,
+          });
+          // A spawn failure means the CLI never started, so it is not a
+          // launched attempt and may still fall back to another adapter.
+          launched = !proc.spawnError;
+          await writeLog(path.join(paths.logDir, `attempt-${attempt.index}.stdout.log`), proc.stdout);
+          await writeLog(path.join(paths.logDir, `attempt-${attempt.index}.stderr.log`), proc.stderr);
+          attempt.log = {
+            stdout: path.join(paths.logDir, `attempt-${attempt.index}.stdout.log`),
+            stderr: path.join(paths.logDir, `attempt-${attempt.index}.stderr.log`),
+          };
+          result = await parseInvocationOutput(id, {
+            model,
+            mode: request.mode,
+            code: proc.code,
+            timedOut: proc.timedOut,
+            durationMs: Date.now() - startedAt,
+            stdout: proc.stdout,
+            stderr: proc.stderr,
+            usageFile,
+          });
+        }
+
+        let attemptAfter = await captureEvidence(request.cwd);
+        let evidence = compareEvidence(attemptBefore, attemptAfter);
+
+        if (result.ok && request.mode === 'read' && !result.text.trim()) {
+          result.ok = false;
+          result.error = { kind: 'task', message: 'Adapter returned an empty review response.' };
+        }
+
+        if (result.ok && request.mode === 'write' && request.verify.length > 0) {
+          attempt.verify = await runVerification({
+            commands: request.verify,
+            cwd: request.cwd,
+            logDir: paths.logDir,
+            attemptIndex: attempt.index,
+            timeoutSec: config.policy.verifyTimeoutSec,
+            run,
+          });
+          const failed = verificationFailed(attempt.verify);
+          if (failed.length > 0) {
+            result.ok = false;
+            result.error = {
+              kind: 'verify',
+              message: failed.map((v) => `${v.command}\n${v.stderr || v.stdout}`).join('\n---\n'),
+            };
+          }
+        }
+
+        if (result.ok && evidence.pushDetected && config.policy.noPush !== false) {
+          result.ok = false;
+          result.error = {
+            kind: 'policy',
+            message: `Push detected: upstream moved from ${evidence.upstreamBefore} to ${evidence.upstreamAfter}. The run is marked failed; inspect the remote immediately.`,
+          };
+          stopAll = true;
+        }
+
+        attempt.finishedAt = nowIso();
+        attempt.durationMs = result.durationMs;
+        attempt.status = result.ok ? 'ok' : 'failed';
+        attempt.result = {
+          ok: result.ok,
+          sessionId: result.sessionId,
+          text: clip(result.text),
+          cost: result.cost,
+          usage: result.usage,
+          meta: result.meta,
+        };
+        attempt.evidence = evidence;
+        attempt.error = result.error ? {
+          kind: result.error.kind,
+          message: clip(
+            result.timedOut
+              ? `Timed out after ${request.timeoutSec}s.\n${result.error.message}`
+              : result.error.message,
+            5000,
+          ),
+          resetAt: result.error.resetAt || null,
+          exitCode: result.error.exitCode ?? null,
+          timedOut: !!result.timedOut,
+        } : null;
+
+        // Re-capture after verification in case verification commands changed files.
+        attemptAfter = await captureEvidence(request.cwd);
+        evidence = compareEvidence(attemptBefore, attemptAfter);
+        attempt.evidence = evidence;
+
+        recordLedger({
+          runId: run.id,
+          adapter: id,
+          model,
+          mode: request.mode,
+          ok: result.ok,
+          cost: result.cost,
+          usage: result.usage,
+          errorKind: result.error?.kind || null,
+          durationMs: result.durationMs,
+          verify: attempt.verify.map((v) => ({ command: v.command, ok: v.ok })),
+        });
+
+        if (result.ok) {
+          updateAdapterState(id, {
+            quota: {
+              status: 'ok',
+              resetAt: null,
+              unit: result.cost?.unit || 'unknown',
+              lastCost: result.cost,
+              observedAt: nowIso(),
+              source: 'last successful call',
+            },
+          });
+        } else {
+          applyFailureToState(config, id, result.error);
+        }
+
+        attemptIndex += 1;
+        lastFailure = result.error || null;
+        run.updatedAt = nowIso();
+        await writeJson(paths.runFile, run);
+        if (typeof onUpdate === 'function') onUpdate(run);
+
+        if (result.ok) {
+          stopAll = true;
+          break;
+        }
+        if (evidence.pushDetected) {
+          stopAll = true;
+          break;
+        }
+        if (launched) {
+          // Once a delegated CLI has run, a failed attempt ends the whole run.
+          // Workspace snapshots cannot prove nothing changed (and timeouts or
+          // verify failures may follow partial edits), so retrying another
+          // model or adapter here could compound an unknown state.
+          stopAll = true;
+          launchedFailureStopped = true;
+          break;
+        }
+        // Invocation unavailable or process never launched: safe to fall back.
+        break;
+      }
+    }
+
+    run.evidence.after = await captureEvidence(request.cwd);
+    run.evidence.summary = compareEvidence(run.evidence.before, run.evidence.after);
+    run.finishedAt = nowIso();
+    const success = run.attempts.find((a) => a.status === 'ok');
+    if (success) {
+      run.status = 'succeeded';
+      run.result = {
+        adapter: success.adapter,
+        model: success.model,
+        sessionId: success.result?.sessionId || null,
+        text: success.result?.text || '',
+        cost: success.result?.cost || {},
+        usage: success.result?.usage || {},
+        verify: success.verify,
+        changedFiles: run.evidence.summary.changedDuringRun,
+        dirtyFiles: run.evidence.summary.changedFiles,
+        contentChanged: run.evidence.summary.contentChanged,
+      };
+      run.error = null;
+    } else {
+      run.status = 'failed';
+      const lastAttempt = run.attempts.filter((a) => a.status === 'failed').at(-1) || null;
+      run.error = { ...(lastFailure || { kind: 'task', message: 'All adapters failed without a structured error.' }) };
+      if (launchedFailureStopped) {
+        const where = lastAttempt ? `attempt #${lastAttempt.index} (${lastAttempt.adapter}/${lastAttempt.model})` : 'a launched attempt';
+        run.error = {
+          ...run.error,
+          message: `Automatic fallback stopped: ${where} failed with kind '${run.error.kind || 'task'}' and no later model or adapter was tried. Workspace snapshots cannot prove the workspace is unchanged, so inspect the attempt error, logs and evidence before retrying.\n${run.error.message || ''}`.trim(),
+          fallbackStopped: true,
+        };
+      }
+      if (run.evidence.summary.pushDetected) {
+        run.error = { kind: 'policy', message: 'Push detected; inspect the remote immediately.' };
+      }
+    }
+    run.updatedAt = nowIso();
+    delete run._onUpdate;
+    await writeJson(paths.runFile, run);
+    if (typeof onUpdate === 'function') onUpdate(run);
+    return run;
+  } catch (error) {
+    run.status = 'failed';
+    run.error = { kind: 'internal', message: String(error?.stack || error) };
+    run.finishedAt = nowIso();
+    run.updatedAt = nowIso();
+    delete run._onUpdate;
+    await writeJson(paths.runFile, run);
+    return run;
+  } finally {
+    if (releaseWorkspace) {
+      try { await releaseWorkspace(); } catch { /* release failure must not mask the run result */ }
+    }
+    if (releaseHost) releaseHost();
+  }
+}
+
+export async function readRun(id) {
+  if (!id) return null;
+  const paths = bridgePaths(id);
+  return readJson(paths.runFile, null);
+}
+
+export function isTerminal(run) {
+  return run && ['succeeded', 'failed', 'interrupted'].includes(run.status);
+}
+
+export function formatRun(run) {
+  if (!run) return 'No run found.';
+  const lines = [];
+  lines.push(`Agent Bridge run ${run.id} - ${run.status}`);
+  lines.push(`mode: ${run.request?.mode} - cwd: ${run.request?.cwd}`);
+  if (run.result) {
+    lines.push(`winner: ${run.result.adapter} / ${run.result.model}`);
+    lines.push(`cost: ${JSON.stringify(run.result.cost)}`);
+    if (run.result.changedFiles?.length) lines.push(`changed files: ${run.result.changedFiles.join(', ')}`);
+    else if (run.request?.mode === 'write') lines.push('changed files: none detected during the run');
+  }
+  if (run.error) lines.push(`error: ${run.error.kind} — ${truncate(run.error.message, 1200)}`);
+  for (const skipped of run.skipped || []) lines.push(`skipped ${skipped.adapter}: ${skipped.reason}`);
+  for (const attempt of run.attempts || []) {
+    lines.push('');
+    lines.push(`#${attempt.index} ${attempt.adapter}/${attempt.model} - ${attempt.status} - ${formatDuration(attempt.durationMs)}`);
+    if (attempt.error) lines.push(`   ${attempt.error.kind}: ${truncate(attempt.error.message, 500)}`);
+    if (attempt.verify?.length) {
+      lines.push(`   verify: ${attempt.verify.map((v) => `${v.ok ? 'PASS' : 'FAIL'} ${v.command}`).join(' | ')}`);
+    }
+    const changedDuringRun = attempt.evidence?.changedDuringRun || [];
+    const stillDirty = attempt.evidence?.changedFiles || [];
+    if (changedDuringRun.length) {
+      lines.push(`   changed during run: ${changedDuringRun.join(', ')}`);
+    } else if (stillDirty.length) {
+      lines.push(`   no new changes; dirty before the run: ${stillDirty.join(', ')}`);
+    }
+    if (attempt.result?.text) lines.push(`   report: ${truncate(attempt.result.text, 1200)}`);
+  }
+  return lines.join('\n');
+}

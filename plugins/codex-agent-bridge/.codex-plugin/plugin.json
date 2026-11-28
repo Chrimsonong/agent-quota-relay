@@ -1,0 +1,41 @@
+{
+  "name": "codex-agent-bridge",
+  "version": "0.1.1",
+  "description": "Delegate scoped coding and verification work from Codex to local agent CLIs (OpenCode, Qoder CN, CodeBuddy, Copilot, TRAE), with preflight probing, quota and cooldown tracking, independent verification, and an evidence bundle.",
+  "author": {
+    "name": "Agent Bridge"
+  },
+  "license": "MIT",
+  "keywords": [
+    "delegation",
+    "agents",
+    "cli",
+    "qoder",
+    "opencode",
+    "codebuddy",
+    "copilot",
+    "trae",
+    "verification",
+    "evidence"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Agent Bridge",
+    "shortDescription": "Delegate coding work to other agent CLIs",
+    "longDescription": "Agent Bridge lets Codex hand scoped implementation or review work to whichever local agent CLI is usable right now. It probes each CLI for installation, login state, quota and cooldown before delegating, then reruns the verification commands itself and returns a run record with changed files, cost, logs and real command output. Codex keeps the plan, the review and the final decision.",
+    "developerName": "Agent Bridge",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Read",
+      "Write",
+      "Execute"
+    ],
+    "defaultPrompt": [
+      "Check which agent CLIs are usable right now",
+      "Delegate this fix to the cheapest available agent CLI",
+      "Get the evidence bundle for the last delegated run"
+    ],
+    "brandColor": "#2F6FEB"
+  }
+}

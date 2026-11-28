@@ -1,0 +1,299 @@
+import { loadConfig, resolveAdapterBin } from './config.mjs';
+import { ADAPTERS, SMOKE_PROMPT, buildInvocation, parseInvocationOutput } from './adapters.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  applyFailureToState,
+  clearCooldown,
+  cooldownActive,
+  ledgerSummary,
+  loadState,
+  recordLedger,
+  updateAdapterState,
+} from './state.mjs';
+import { nowIso, runProcess, truncate } from './util.mjs';
+
+// Providers that report "monthly quota" without a reset timestamp never give us
+// a hard expiry, so an observed exhaustion stays authoritative for one day and
+// then degrades to "unknown" to allow one cheap re-check.
+const EXHAUSTED_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function quotaFromState(id, state, cooldown, staticInfo) {
+  const item = state.adapters?.[id] || {};
+  const quota = item.quota || null;
+  const successAt = quota?.status === 'ok' ? Date.parse(quota.observedAt || 0) : -Infinity;
+  const hints = [];
+
+  if (cooldown?.kind === 'quota') {
+    hints.push({
+      status: 'exhausted',
+      remaining: null,
+      resetAt: cooldown.until,
+      unit: quota?.unit || 'unknown',
+      source: quota?.source || 'cooldown',
+      observedAt: cooldown.lastError?.at || null,
+      note: 'A recent call failed with a quota error.',
+    });
+  }
+
+  if (quota?.status === 'exhausted') {
+    const observed = Date.parse(quota.observedAt || 0);
+    const stillValid = quota.resetAt
+      ? Date.parse(quota.resetAt) > Date.now()
+      : (Number.isFinite(observed) && Date.now() - observed < EXHAUSTED_TTL_MS);
+    if (stillValid && !(Number.isFinite(observed) && observed < successAt)) {
+      hints.push({ ...quota, remaining: null });
+    }
+  }
+
+  const staticQuota = staticInfo?.quota;
+  if (staticQuota?.status === 'exhausted') {
+    const observed = Date.parse(staticQuota.observedAt || 0);
+    const reset = staticQuota.resetAt ? Date.parse(staticQuota.resetAt) : NaN;
+    // Cached log evidence with no reset timestamp expires after a day; an
+    // explicit future reset keeps older evidence authoritative until then.
+    const fresh = Number.isFinite(observed) && Date.now() - observed < EXHAUSTED_TTL_MS;
+    const resetPending = Number.isFinite(reset) && reset > Date.now();
+    if (Number.isFinite(observed) && observed >= successAt && (fresh || resetPending)) {
+      hints.push({
+        status: 'exhausted',
+        remaining: null,
+        resetAt: staticQuota.resetAt || null,
+        unit: 'unknown',
+        source: staticQuota.source || 'local provider log',
+        observedAt: staticQuota.observedAt,
+        note: staticQuota.message || 'A recent provider call failed with a quota error.',
+      });
+    }
+  }
+
+  if (hints.length > 0) {
+    hints.sort((a, b) => Date.parse(a.observedAt || a.resetAt || 0) - Date.parse(b.observedAt || b.resetAt || 0));
+    return hints.at(-1);
+  }
+
+  return {
+    status: 'unknown',
+    remaining: null,
+    resetAt: quota?.resetAt || null,
+    unit: quota?.unit || 'unknown',
+    source: quota ? 'last observed call' : 'provider does not expose remaining quota to this CLI',
+    lastCost: quota?.lastCost ?? null,
+    note: quota?.note || 'Remaining quota is not exposed headlessly; use --live to verify callability (costs one tiny request).',
+  };
+}
+
+export async function probeAdapter(id, { config = loadConfig(), live = false, refresh = false } = {}) {
+  const state = loadState();
+  const cooldown = cooldownActive(id, state);
+  const resolved = resolveAdapterBin(id, config);
+  const cached = state.adapters?.[id]?.staticCache;
+  const ttl = Number(config.probe?.ttlMs || 300_000);
+  let staticInfo = null;
+  let cacheHit = false;
+
+  if (!refresh && cached?.at && Date.now() - Date.parse(cached.at) < ttl) {
+    staticInfo = cached.data;
+    cacheHit = true;
+  }
+
+  if (!staticInfo) {
+    if (!resolved.available) {
+      const disabled = resolved.reason === 'disabled in config';
+      staticInfo = {
+        version: null,
+        auth: 'missing',
+        notes: [resolved.reason],
+        warnings: [disabled
+          ? 'Adapter is disabled in config; it is listed but never selected.'
+          : 'Adapter is not installed or its configured path is invalid.'],
+      };
+    } else {
+      try {
+        staticInfo = await ADAPTERS[id].probeStatic(resolved, config);
+      } catch (error) {
+        staticInfo = {
+          version: null,
+          auth: 'unknown',
+          notes: [],
+          warnings: [`Static probe failed: ${error?.message ?? error}`],
+        };
+      }
+    }
+    if (resolved.available) {
+      updateAdapterState(id, { staticCache: { at: nowIso(), data: staticInfo } });
+    }
+  }
+
+  const liveInfo = state.adapters?.[id]?.live || null;
+  const ledger = ledgerSummary(id);
+  const quota = quotaFromState(id, state, cooldown, staticInfo);
+  const auth = cooldown?.kind === 'auth' ? 'missing' : (staticInfo.auth || 'unknown');
+  const ready = !!resolved.available && !cooldown && auth !== 'missing' && quota.status !== 'exhausted';
+
+  const item = {
+    id,
+    label: ADAPTERS[id].label,
+    installed: !!resolved.available,
+    disabled: resolved.reason === 'disabled in config',
+    entry: resolved.entry || null,
+    entryKind: resolved.kind || null,
+    version: staticInfo.version || null,
+    auth,
+    account: staticInfo.account || null,
+    plan: staticInfo.plan || null,
+    ready,
+    cacheHit,
+    cooldown: cooldown ? { until: cooldown.until, kind: cooldown.kind, message: cooldown.lastError?.message || null } : null,
+    quota,
+    ledger,
+    notes: staticInfo.notes || [],
+    warnings: staticInfo.warnings || [],
+    lastError: state.adapters?.[id]?.lastError || null,
+    live: liveInfo
+      ? {
+        at: liveInfo.at,
+        ok: liveInfo.ok,
+        latencyMs: liveInfo.latencyMs,
+        cost: liveInfo.cost || null,
+        error: liveInfo.error || null,
+      }
+      : null,
+  };
+
+  if (live && resolved.available) {
+    // A known-exhausted adapter would just burn 60-90s to fail again. Recheck
+    // only when the caller explicitly asks to refresh.
+    if (quota.status === 'exhausted' && !refresh) {
+      item.live = {
+        at: null,
+        skipped: true,
+        ok: false,
+        latencyMs: 0,
+        cost: null,
+        error: { kind: 'quota', message: 'Skipped live probe: recent quota exhaustion. Use --refresh to recheck.' },
+      };
+    } else {
+      item.live = await runLiveProbe(id, { config, resolved });
+    }
+  }
+  return item;
+}
+
+export async function runLiveProbe(id, { config = loadConfig(), resolved = null } = {}) {
+  const bin = resolved || resolveAdapterBin(id, config);
+  const started = Date.now();
+  if (!bin.available) {
+    const error = { kind: 'env', message: bin.reason };
+    updateAdapterState(id, { live: { at: nowIso(), ok: false, latencyMs: 0, error } });
+    return { at: nowIso(), ok: false, latencyMs: 0, error };
+  }
+  const model = config.adapters?.[id]?.models?.smoke?.[0] || ADAPTERS[id].smokeModel;
+  const mode = 'read';
+  // Never smoke-test inside the plugin source tree: a read-mode CLI that still
+  // has write permission would otherwise be able to edit the bridge itself.
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-bridge-smoke-'));
+  const usageFile = id === 'copilot' ? `${process.env.TEMP || process.cwd()}\\agent-bridge-copilot-${Date.now()}.json` : null;
+  const invocation = buildInvocation(id, { config, mode, model, cwd, prompt: SMOKE_PROMPT, usageFile });
+  const timeoutMs = Number(config.probe?.liveTimeoutSec || 120) * 1000;
+  let run;
+  try {
+    run = await runProcess({
+      command: invocation.resolved.command,
+      args: invocation.args,
+      cwd,
+      stdin: ADAPTERS[id].stdin ? SMOKE_PROMPT : undefined,
+      timeoutMs,
+      maxOutputBytes: 2 * 1024 * 1024,
+    });
+  } finally {
+    try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* best effort */ }
+  }
+  const result = await parseInvocationOutput(id, {
+    model, mode, code: run.code, timedOut: run.timedOut, durationMs: run.durationMs,
+    stdout: run.stdout, stderr: run.stderr, usageFile,
+  });
+  const live = {
+    at: nowIso(),
+    ok: result.ok,
+    latencyMs: Date.now() - started,
+    cost: result.cost,
+    error: result.error ? { kind: result.error.kind, message: truncate(result.error.message, 800) } : null,
+    model,
+    quotaExceeded: result.error?.kind === 'quota',
+  };
+  updateAdapterState(id, { live });
+  recordLedger({
+    adapter: id, model, mode: 'smoke', ok: result.ok, cost: result.cost,
+    errorKind: result.error?.kind || null, durationMs: live.latencyMs,
+  });
+  if (result.ok) {
+    clearCooldown(id);
+    updateAdapterState(id, {
+      quota: { status: 'ok', resetAt: null, unit: result.cost?.unit || 'unknown', lastCost: result.cost, observedAt: nowIso(), source: 'live probe' },
+    });
+  } else if (result.error) {
+    applyFailureToState(config, id, result.error);
+    updateAdapterState(id, {
+      quota: {
+        status: result.error.kind === 'quota' ? 'exhausted' : 'unknown',
+        resetAt: result.error.resetAt || null,
+        unit: result.cost?.unit || 'unknown',
+        lastCost: result.cost,
+        observedAt: nowIso(),
+        source: 'live probe',
+        note: truncate(result.error.message, 500),
+      },
+    });
+  }
+  return live;
+}
+
+export async function probeAll(options = {}) {
+  const config = options.config || loadConfig();
+  const order = options.order || config.order;
+  const items = [];
+  for (const id of order) {
+    items.push(await probeAdapter(id, { ...options, config }));
+  }
+  return {
+    bridgeHome: options.bridgeHome || undefined,
+    generatedAt: nowIso(),
+    order,
+    adapters: items.map((item, index) => ({ ...item, order: index + 1 })),
+    summary: {
+      ready: items.filter((i) => i.ready).map((i) => i.id),
+      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
+    },
+  };
+}
+
+export function formatStatus(status) {
+  const lines = [];
+  lines.push(`Agent Bridge - ${status.generatedAt}`);
+  lines.push(`order: ${status.order.join(' → ')}`);
+  for (const item of status.adapters) {
+    const badge = item.ready ? 'READY' : 'BLOCKED';
+    lines.push('');
+    lines.push(`${item.order}. ${item.id} (${item.label}) - ${badge}`);
+    lines.push(`   version: ${item.version || 'unknown'}${item.plan ? ` - plan: ${item.plan}` : ''}${item.account ? ` - account: ${item.account}` : ''}`);
+    lines.push(`   auth: ${item.auth} - quota: ${item.quota.status}${item.quota.resetAt ? ` (reset ${item.quota.resetAt})` : ''}`);
+    lines.push(`   calls: ${item.ledger.calls}, observed cost: ${item.ledger.credits} credits${item.ledger.usd ? ` / $${item.ledger.usd}` : ''}`);
+    if (item.cooldown) lines.push(`   cooldown: ${item.cooldown.kind} until ${item.cooldown.until}`);
+    if (item.live) {
+      if (item.live.skipped) {
+        lines.push('   live: skipped (known quota exhaustion; use --refresh to recheck)');
+      } else {
+        lines.push(`   live: ${item.live.ok ? 'OK' : 'FAIL'} - ${item.live.latencyMs}ms${item.live.error ? ` - ${item.live.error.kind}: ${truncate(item.live.error.message, 160)}` : ''}`);
+      }
+    }
+    for (const warning of item.warnings) lines.push(`   ! ${warning}`);
+  }
+  lines.push('');
+  lines.push(`ready: ${status.summary.ready.join(', ') || 'none'}`);
+  if (status.summary.blocked.length) {
+    lines.push(`blocked: ${status.summary.blocked.map((b) => `${b.id} (${b.reason})`).join(', ')}`);
+  }
+  return lines.join('\n');
+}
