@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest a scoped improvement for Agent Quota Relay.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What workflow is difficult today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: Describe the smallest useful version of the change.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This does not require bypassing provider quotas, account controls, CAPTCHA, or authorization.
+          required: true
+        - label: I understand that this project is Windows-only and is not a sandbox.
+          required: true

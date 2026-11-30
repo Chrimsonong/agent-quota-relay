@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Security fixes are provided for the current `0.4.x` release line. Older versions may receive a best-effort assessment only.
+Security fixes are provided for the current `0.4.x` release line on supported Node.js LTS versions (22 and 24). Older versions may receive a best-effort assessment only.
 
 ## Reporting a vulnerability
 
-> **Repository status:** this repository is currently private. GitHub private vulnerability reporting is available only for public repositories, so the report form described below is not available while the repository remains private. Until it is public, use an existing private channel with the maintainer and do not post vulnerability details publicly.
+> **Repository visibility:** GitHub private vulnerability reporting is available only when the repository is public. If the repository is private, use an existing private channel with the maintainer. Once the repository is public, use **Security → Report a vulnerability**.
 
 When the repository is public, report suspected vulnerabilities privately through GitHub Security Advisories:
 

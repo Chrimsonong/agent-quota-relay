@@ -2,13 +2,15 @@
 
 Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI 通过 MCP 把范围明确、可验证的任务交给执行 Agent；桥接器按优先级选择可用 Agent，支持 **ACP** 与 **CLI** 两种连接方式，独立重跑验收命令，并保留改动证据、用量和失败现场。
 
-它不是模型服务，也不显示账户余额；不会自动签到或绕过平台限制。需要查看余额时，建议使用 Pane 等成熟工具。仓库名为 `agent-quota-relay`，内部引擎、CLI 命令和 MCP 名称保留 `agent-bridge`，以兼容现有安装。
+它不是模型服务，也不显示账户余额；不会自动签到或绕过平台限制。需要查看余额时，建议使用 Pane 等成熟工具。仓库名为 `agent-quota-relay`，内部引擎、CLI 命令和 MCP 名称保留 `agent-bridge`，以兼容现有安装。本项目与 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot、TRAE、WorkBuddy 等厂商无隶属或背书关系；相关名称仅用于说明兼容对象。
+
+[English summary](README.en.md)
 
 ## 当前进度（0.4.0，main）
 
 0.4.0 已合并到 `main`。
 
-`main` 由 Windows CI 验证 Node.js 20/22、MCP 握手和跟踪文件的秘密扫描；完整适配器集成工作流为手动触发，需要一台登记了 `agent-quota-relay` 标签的自托管 Windows 运行器。
+`main` 由 Windows CI 验证 Node.js 22/24、完整测试套件、MCP 握手和跟踪文件的秘密扫描；完整集成也可在本机运行 `npm test` 和 `npm run test:mcp`。
 
 - 内置 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot CLI、TRAE CLI 五个执行 Agent。
 - OpenCode 支持原有 CLI 路径与可选 ACP v1 通道；自定义 Agent 也统一通过 ACP/CLI 接入。
@@ -16,6 +18,27 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 - 本机网页控制台可管理 Agent/主控、调用顺序、模型、试跑、运行证据、官方领取入口和每日提醒。
 - 写任务必须通过桥接器独立验收；执行 Agent 启动后失败会停止自动回退，保留现场供主控检查。
 - 面向 Windows 本机使用，无新增运行时依赖。
+
+## 目录
+
+- [安装](#安装)
+- [快速使用](#快速使用)
+- [本机网页控制台](#本机网页控制台)
+- [官方领取与每日提醒](#官方领取与每日提醒)
+- [低额度分阶段模式](#低额度分阶段模式)
+- [配置](#配置)
+- [状态目录](#状态目录)
+- [成功判定](#成功判定)
+- [安全边界](#安全边界)
+- [隐私与数据](#隐私与数据)
+- [已知限制](#已知限制)
+- [卸载与清理](#卸载与清理)
+- [本地备份](#本地备份)
+- [交接契约（handoff）](#交接契约handoff)
+- [子进程环境清洗](#子进程环境清洗)
+- [开发与验证](#开发与验证)
+- [目录结构](#目录结构)
+- [第三方组件](THIRD_PARTY_NOTICES.md)
 
 ## 适合谁
 
@@ -42,7 +65,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 ```text
 请在这台 Windows 电脑上帮我安装并试用 Agent Quota Relay。
 
-1. 先找本机已有的项目源码。如果没有，从 https://github.com/yanghongt/agent-quota-relay 下载到一个新目录，并读该版本的 README。若仓库需要访问权限，告诉我你卡在哪一步。
+1. 先找本机已有的项目源码。如果没有，从 https://github.com/yanghongt/agent-quota-relay 下载到一个新目录，并读该版本的 README。如果下载或安装失败，告诉我你卡在哪一步。
 2. 检查 Node.js、当前主控以及本机已安装的执行 Agent。按 README 中对应当前主控的步骤安装 MCP，保留已有设置。遇到需要我登录、授权或重开对话的步骤时，告诉我在哪操作。
 3. 在主控会话里调用 bridge_agents 和 bridge_status（live=false），告诉我哪些 Agent 可尝试使用、哪些需要处理。检查安装时不要发付费或消耗额度的试探请求。账户余额请建议我使用 Pane 等成熟工具查看。
 4. 我提出实际任务后，先明确可改范围和检查方法，再优先用我已有的免费额度或指定套餐。写任务用 bridge_run 并传入 verify，拿到运行编号就等到结束，再读 bridge_report。中途失败先检查现场；可拆分的大任务按 README 的分阶段方式交接。
@@ -52,7 +75,15 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 
 ## 安装
 
-需要 **Windows、Node.js 20+、一个能接入 MCP 的主控和至少一个已安装的执行 Agent**。在 GitHub 仓库点 **Code → Download ZIP**，解压后在项目目录打开 PowerShell。平时使用 Git 的读者也可以直接克隆。执行 Agent 按自己平台的流程登录，再按你平时用来对话的主控选择下面的一项。
+需要 **Windows 10/11、Node.js 22+、一个能接入 MCP 的主控和至少一个已安装的执行 Agent**。在 GitHub 仓库点 **Code → Download ZIP**，解压后在项目目录打开 PowerShell。平时使用 Git 的读者也可以直接克隆。执行 Agent 按自己平台的流程登录，再按你平时用来对话的主控选择下面的一项。
+
+如果 PowerShell 拒绝执行从网络下载的脚本，先对已核对来源的文件解除锁定：
+
+```powershell
+Unblock-File .\install.ps1, .\install-claude.ps1, .\install-opencode.ps1
+```
+
+必要时可以用 `powershell -ExecutionPolicy Bypass -File .\install.ps1`，但这会绕过本机执行策略，只对已核对来源的文件使用。
 
 ### Codex
 
@@ -109,6 +140,8 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 ### 确认装好了
 
 在主控的新对话中调用 `bridge_agents` 和 `bridge_status`（`live=false`），确认能读到当前主控和执行 Agent 状态。同名执行端若显示 `current host`，表示桥接器已排除自派活。还可以用 `bridge_config` 的 `get` 查看状态目录。准备好额度后，选一个小任务走完 `bridge_run`、`bridge_wait` 和 `bridge_report`，以最终状态和实际测试结果确认派活链路。
+
+升级时重新运行对应安装脚本即可；脚本会刷新插件副本并保留状态目录。升级前建议先按「本地备份」备份，升级后重新调用一次 `bridge_agents` 和 `bridge_status`，确认主控登记与版本一致。
 
 ## 快速使用
 
@@ -335,7 +368,7 @@ node .\plugins\agent-quota-relay\bin\agent-bridge.mjs console --no-open
 node .\plugins\agent-quota-relay\bin\agent-bridge.mjs console --no-open --port 4318
 ```
 
-上面的命令只启动服务并打印登录链接。本机控制台仅监听 `127.0.0.1`，本次启动链接用于验证访问身份。
+上面的命令只启动服务并打印登录链接。本机控制台仅监听 `127.0.0.1`，本次启动链接用于验证访问身份。启动链接中的 `#token=...` 是本次控制台的访问令牌，不要发到聊天、截图或公开日志里。
 
 ## 官方领取与每日提醒
 
@@ -443,6 +476,8 @@ node .\bin\agent-bridge.mjs config set-order trae,codebuddy,qoder,copilot
 `run.json` 和日志都是无 BOM 的 UTF-8。Windows PowerShell 5 的 `Get-Content -Raw`
 默认按本地代码页解码，中文会乱码；请加 `-Encoding UTF8`，或用 Node 读取。
 
+运行记录、日志和备份默认只保留在本机，不会自动上传到任何中心服务。需要删除时，先备份，再按「卸载与清理」里的路径处理。
+
 ## 成功判定
 
 写任务成功需要同时满足：
@@ -466,6 +501,15 @@ node .\bin\agent-bridge.mjs config set-order trae,codebuddy,qoder,copilot
 - 任务书、CLI 输出和验收结果会写入本地状态目录。任务内容也会按所选 CLI 的正常流程提交给其服务。请按所用服务的数据规则选择任务，避免在任务书里放入凭据，并将日志与备份保留在本机。
 - 官方领取提醒只使用代码内置的官方 URL Protocol 和 Windows 通知，不接受请求方传入任意 URL，不读取平台 Cookie、Token 或设备指纹，也不自动提交签到或领取。
 
+## 隐私与数据
+
+- 桥接器自身没有遥测、分析或账号上报；它不会把运行记录、日志或用量发送到项目维护者。
+- 本机网页控制台只监听 `127.0.0.1`，使用随机访问令牌和 CSP；启动链接本身含令牌，不要分享。
+- 任务说明、执行 Agent 的提示词和输出会按所选 ACP/CLI Agent 的正常流程提交给对应服务商，适用该服务商的隐私和数据处理规则。
+- 任务书、CLI 输出、验收结果、`run.json`、`ledger.jsonl`、`logs/` 和备份保存在本机状态目录，可能包含项目代码和敏感上下文。分享前请脱敏。
+- 注册表和宿主配置不保存 API Key、Token、Cookie 或密码；凭据由各 Agent 自己的登录态管理。
+- 删除本地数据的方法见「卸载与清理」。删除前请先备份需要保留的运行证据。
+
 ## 已知限制
 
 - 常规状态检查只报告安装、登录、冷却和近期额度错误，不展示账户余额。实时探测 `status --live` 会发送一个小的模型请求来试用，可能消耗额度。
@@ -487,7 +531,41 @@ node .\bin\agent-bridge.mjs config set-order trae,codebuddy,qoder,copilot
   ```powershell
   .\install.ps1
   ```
-- Windows 专属：路径、`.cmd` 处理、`taskkill` 都按 Windows 实现。
+- Windows 专属：路径、`.cmd` 处理、`taskkill` 都按 Windows 实现；需要 Node.js 22 或更高版本。
+
+## 卸载与清理
+
+先备份需要保留的 `runs/`、`logs/`、`ledger.jsonl` 和 `state.json`。下面的删除操作不可恢复。
+
+### Codex
+
+```powershell
+codex mcp remove agent-bridge
+codex plugin remove agent-quota-relay@agent-quota-relay-local
+codex plugin marketplace remove agent-quota-relay-local
+Remove-Item -LiteralPath "$env:USERPROFILE\.codex\agent-bridge" -Recurse -Force
+```
+
+### Claude Code
+
+```powershell
+claude mcp remove agent-bridge
+Remove-Item -LiteralPath "$env:USERPROFILE\.claude\agent-bridge" -Recurse -Force
+```
+
+### OpenCode
+
+从 `~\.config\opencode\opencode.json` 的 `mcp` 对象中删除 `agent-bridge` 条目，再删除：
+
+```powershell
+Remove-Item -LiteralPath "$env:USERPROFILE\.config\opencode\agent-bridge" -Recurse -Force
+```
+
+### 共享用户数据
+
+官方领取提醒和手动确认保存在 `%LOCALAPPDATA%\AgentBridge\rewards.json`；如果不再使用，可以单独删除。`backup-codex-state.ps1` 生成的备份在 `backups\` 下，默认已被 `.gitignore` 忽略。
+
+如果只想停止使用但保留运行证据，只移除插件/MCP 登记，不要删除状态目录。
 
 ## 本地备份
 
@@ -517,11 +595,23 @@ node tools\handoff-manifest.mjs verify --file <文件>
 - 保留 `PATH`、`APPDATA`、`AGENT_BRIDGE_HOME` 等运行必需项；`AWS_REGION`、`GOOGLE_CLOUD_PROJECT` 这类非密钥变量不会被误删。
 - 显式传入的 `env` 永远保留并覆盖宿主值，但只能用于非凭据的运行参数。自定义 Agent 的 API Key、Token 和登录态应由 Agent 自己管理，不写入注册表或主控配置。
 
+## 开发与验证
+
+需要 Node.js 22+ 和 Windows。以下命令都在 `plugins/agent-quota-relay` 目录运行：
+
+```powershell
+npm test
+npm run test:mcp
+```
+
+`npm test` 是完整测试套件，也是 CI 使用的入口；`npm run test:ci` 是更快的精选子集。提交改动前请至少跑完整套件和 MCP 握手，并确认没有把凭据、个人路径或真实任务日志写进仓库。贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)，社区行为见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
+
 ## 目录结构
 
 ```
 agent-quota-relay/
 ├─ .agents/plugins/marketplace.json     # 本地 marketplace
+├─ .github/                             # CI、CodeQL、Dependabot、issue/PR 模板
 ├─ install.ps1                          # Codex 安装/重装
 ├─ install-claude.ps1                   # Claude Code 安装及 MCP 注册
 ├─ install-opencode.ps1                 # OpenCode 副本安装 + 一致性校验
@@ -537,5 +627,11 @@ agent-quota-relay/
 │  ├─ server/console/                   # 控制台页面与交互
 │  ├─ skills/delegate/                  # Codex skill + CLI playbook
 │  └─ src/                              # 适配器、探测、执行器、状态、官方提醒
-└─ README.md
+├─ README.md
+├─ README.en.md                         # 英文摘要
+├─ CHANGELOG.md
+├─ CONTRIBUTING.md
+├─ CODE_OF_CONDUCT.md
+├─ THIRD_PARTY_NOTICES.md
+└─ SECURITY.md
 ```

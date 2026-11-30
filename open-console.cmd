@@ -3,7 +3,18 @@ setlocal
 chcp 65001 >nul
 where.exe node >nul 2>nul
 if errorlevel 1 (
-  echo Node.js 20 or later is required.
+  echo Node.js 22 or later is required.
+  pause
+  exit /b 1
+)
+for /f "delims=" %%v in ('node -p "process.versions.node.split('.')[0]"') do set "NODE_MAJOR=%%v"
+if not defined NODE_MAJOR (
+  echo Node.js 22 or later is required.
+  pause
+  exit /b 1
+)
+if %NODE_MAJOR% LSS 22 (
+  echo Node.js 22 or later is required.
   pause
   exit /b 1
 )

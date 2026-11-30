@@ -16,7 +16,15 @@
     "test:mcp": "node --import ./tests/env-setup.mjs tests/mcp-handshake.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yanghongt/agent-quota-relay.git"
+  },
+  "homepage": "https://github.com/yanghongt/agent-quota-relay#readme",
+  "bugs": {
+    "url": "https://github.com/yanghongt/agent-quota-relay/issues"
   },
   "license": "MIT"
 }
