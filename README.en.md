@@ -268,6 +268,8 @@ In **Call configuration** there are two tabs:
 
 Each tab shows a list of agents. **The order is the try order**: the top agent is tried first; if it is unavailable or fails before launch, the next one can be used.
 
+![Console call configuration page, using demo data](assets/screenshots/console-config.png)
+
 Use the `↑` / `↓` buttons on the right. For example, to try CodeBuddy first for write tasks:
 
 ```text
