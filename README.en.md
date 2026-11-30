@@ -8,9 +8,9 @@ It is not a model service, does not display account balances, and does not auto 
 
 > This README is written for **complete beginners on Windows** who have never used MCP or ACP. You only need to unzip a folder and run commands in PowerShell. If a term is unfamiliar, start with "Terms in plain English".
 
-## Current release (0.5.0, main)
+## Current release (0.5.1)
 
-0.5.0 is merged into `main`.
+0.5.1 is released, and `main` matches the latest release source.
 
 Windows CI verifies Node.js 22/24, the full test suite, the MCP handshake and a tracked-file secret scan. You can also run the full integration locally with `npm test` and `npm run test:mcp`.
 

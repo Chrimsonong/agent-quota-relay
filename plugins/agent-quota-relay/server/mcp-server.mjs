@@ -31,7 +31,7 @@ import { normalizeStage } from '../src/stage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, '..', 'bin', 'agent-bridge.mjs');
-const VERSION = '0.5.0';
+const VERSION = '0.5.1';
 const AGENT_ID = { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$', description: 'Registered agent id. Call bridge_agents to list available ids.' };
 const RUN_ID = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$', description: 'Run id returned by bridge_run.' };
 

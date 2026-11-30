@@ -8,9 +8,9 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 
 > 这份 README 按**完全没接触过 MCP/ACP 的 Windows 用户**来写。你只需要会解压文件、在 PowerShell 里运行命令。遇到不懂的名词，先看下面的「先把名词说清楚」。
 
-## 当前进度（0.5.0，main）
+## 当前版本（0.5.1）
 
-0.5.0 已合并到 `main`。
+0.5.1 已发布，`main` 与最新 Release 的源码一致。
 
 `main` 由 Windows CI 验证 Node.js 22/24、完整测试套件、MCP 握手和跟踪文件的秘密扫描；完整集成也可在本机运行 `npm test` 和 `npm run test:mcp`。
 
