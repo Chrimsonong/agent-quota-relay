@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Agent Quota Relay 本机控制台</title>
+  <link rel="stylesheet" href="/assets/tabler.min.css">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.mjs"></script>
+</head>
+<body>
+  <div class="page console-page">
+    <header class="app-header">
+      <div class="container-xl header-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">AB</span>
+          <span class="brand-copy">
+            <span class="brand-title">Agent Quota Relay</span>
+            <span class="brand-sub">本机控制台 · Agent Bridge 派活引擎</span>
+          </span>
+        </div>
+        <div class="header-host">
+          <label class="header-label" for="host-select">宿主</label>
+          <select class="form-select form-select-sm host-select" id="host-select" autocomplete="off" aria-label="选择宿主">
+            <option value="">尚未加载</option>
+          </select>
+          <span class="pill pill-info" id="host-shared-pill" hidden></span>
+        </div>
+        <div class="header-actions">
+          <span class="save-state is-muted" id="save-state" role="status" aria-live="polite">
+            <span class="save-dot" aria-hidden="true"></span>
+            <span id="save-state-text">正在加载</span>
+          </span>
+          <button type="button" class="btn btn-sm btn-outline-secondary" id="reload-button" disabled>重新加载</button>
+          <button type="button" class="btn btn-sm btn-primary" id="save-button" disabled>保存更改</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="page-body">
+      <div class="container-xl">
+        <div id="boot-state" class="state-panel" role="status">
+          <div class="ab-spinner" aria-hidden="true"></div>
+          <p class="state-copy" id="boot-message">正在连接本机控制台…</p>
+        </div>
+
+        <div id="fatal-state" class="state-panel" hidden>
+          <h1 class="state-title" id="fatal-title">无法打开控制台</h1>
+          <p class="state-copy" id="fatal-message"></p>
+          <p class="state-hint" id="fatal-hint" hidden></p>
+          <div class="state-actions">
+            <button type="button" class="btn btn-primary" id="fatal-retry" hidden>重试</button>
+          </div>
+        </div>
+
+        <div id="empty-hosts" class="state-panel" hidden>
+          <h1 class="state-title">尚未登记宿主</h1>
+          <p class="state-copy">本机服务没有返回可管理的宿主。完成宿主登记后重新加载此页面。</p>
+          <div class="state-actions">
+            <button type="button" class="btn btn-outline-primary" id="empty-retry">重新加载</button>
+          </div>
+        </div>
+
+        <div id="dashboard" class="dashboard" hidden>
+          <div id="app-alerts" class="alert-stack" aria-live="polite"></div>
+
+          <section class="card ab-card host-card" aria-labelledby="host-card-title">
+            <div class="card-body host-card-body">
+              <div class="host-primary">
+                <div class="host-heading">
+                  <h1 class="host-title" id="host-card-title">—</h1>
+                  <span class="pill pill-muted" id="host-kind-pill">宿主</span>
+                  <span class="pill pill-muted" id="host-state-pill">加载中</span>
+                </div>
+                <p class="host-shared-note" id="host-shared-note" hidden></p>
+              </div>
+              <div class="host-meta">
+                <div class="host-meta-item">
+                  <span class="meta-key">状态目录</span>
+                  <code class="host-path" id="host-bridge-home">—</code>
+                </div>
+                <div class="host-meta-item">
+                  <span class="meta-key">配置版本</span>
+                  <span class="host-value" id="host-revision">—</span>
+                </div>
+                <div class="host-meta-item">
+                  <span class="meta-key">数据时间</span>
+                  <span class="host-value" id="host-loaded-at">—</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="card ab-card registry-card" aria-labelledby="registry-title">
+            <div class="card-header registry-header">
+              <div>
+                <h2 class="card-title" id="registry-title">Agent 与主控注册</h2>
+                <p class="card-subtitle">用户级共享定义；命令与模型配置保存在本机注册表，凭据请由 Agent 自己管理。</p>
+              </div>
+              <div class="registry-actions">
+                <button type="button" class="btn btn-sm btn-outline-primary" id="registry-add-agent">添加 Agent</button>
+                <button type="button" class="btn btn-sm btn-outline-primary" id="registry-add-controller">添加主控</button>
+              </div>
+            </div>
+            <div class="card-body registry-body">
+              <div class="registry-switch-row">
+                <label class="form-check form-switch">
+                  <input class="form-check-input" type="checkbox" role="switch" id="registry-enabled" disabled>
+                  <span class="form-check-label">启用自定义 Agent 与主控</span>
+                </label>
+                <span class="pill pill-muted" id="registry-state-pill">读取中</span>
+              </div>
+              <div id="registry-list" class="registry-list"></div>
+            </div>
+          </section>
+
+          <div class="dashboard-grid">
+            <section class="card ab-card config-card" aria-labelledby="config-title">
+              <div class="card-header config-header">
+                <div>
+                  <h2 class="card-title" id="config-title">调用配置</h2>
+                  <p class="card-subtitle">优先级从上到下；模型每行一个，保存后影响下一次派活。</p>
+                </div>
+                <span class="pill pill-warn" id="config-dirty-pill" hidden>未保存</span>
+              </div>
+              <div class="card-body config-body">
+                <div class="mode-tabs" role="tablist" aria-label="任务模式">
+                  <button type="button" class="mode-tab" id="tab-write" role="tab" aria-selected="true" aria-controls="panel-write" tabindex="0" data-mode="write">
+                    写任务
+                    <span class="mode-count" data-mode-count="write"></span>
+                    <span class="tab-dot" aria-hidden="true" hidden></span>
+                  </button>
+                  <button type="button" class="mode-tab" id="tab-read" role="tab" aria-selected="false" aria-controls="panel-read" tabindex="-1" data-mode="read">
+                    只读任务
+                    <span class="mode-count" data-mode-count="read"></span>
+                    <span class="tab-dot" aria-hidden="true" hidden></span>
+                  </button>
+                </div>
+                <div class="mode-panel" id="panel-write" role="tabpanel" aria-labelledby="tab-write" tabindex="0"></div>
+                <div class="mode-panel" id="panel-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden></div>
+              </div>
+            </section>
+
+            <aside class="rail">
+              <section class="card ab-card reco-card" aria-labelledby="reco-title">
+                <div class="card-header reco-header">
+                  <div>
+                    <h2 class="card-title" id="reco-title">推荐</h2>
+                    <p class="card-subtitle" id="reco-mode-label">基于近期运行记录</p>
+                  </div>
+                  <span class="pill pill-muted" id="reco-sample-pill" hidden></span>
+                </div>
+                <div class="card-body" id="reco-body"></div>
+              </section>
+
+              <section class="card ab-card pref-card" aria-labelledby="pref-title">
+                <div class="card-header pref-header">
+                  <div>
+                    <h2 class="card-title" id="pref-title">低额度分阶段</h2>
+                    <p class="card-subtitle">偏好随配置保存在当前宿主。</p>
+                  </div>
+                  <span class="pill pill-muted" id="low-quota-pill">读取中</span>
+                </div>
+                <div class="card-body">
+                  <div class="form-check form-switch pref-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" id="low-quota-toggle" disabled>
+                    <label class="form-check-label" for="low-quota-toggle">允许主控按低额度分阶段规划</label>
+                  </div>
+                  <p class="pref-copy">默认关闭。开启后，当至少两个合适的执行助手额度紧张，且任务能拆成可独立验收的交付物时，主控可以考虑分阶段派发。</p>
+                  <p class="pref-note">约 20% 剩余额度是可参考的提示值，仍需结合任务体量实测；余额未知时始终按未知处理，不自动视为充足或耗尽。</p>
+                </div>
+              </section>
+            </aside>
+          </div>
+
+          <section class="card ab-card status-card" aria-labelledby="status-title">
+            <div class="card-header status-header">
+              <div>
+                <h2 class="card-title" id="status-title">助手状态</h2>
+                <p class="card-subtitle">显示安装、登录与近期运行状态。试跑会发送真实模型请求，可能消耗额度。</p>
+              </div>
+            </div>
+            <div class="card-body" id="adapter-status-list"></div>
+          </section>
+
+          <section class="card ab-card rewards-card" aria-labelledby="rewards-title">
+            <div class="card-header rewards-header">
+              <div>
+                <h2 class="card-title" id="rewards-title">官方领取与每日提醒</h2>
+                <p class="card-subtitle">只打开官方客户端；签到、领取和资格确认都由你在官方界面完成。</p>
+              </div>
+              <span class="pill pill-muted" id="rewards-day-pill">读取中</span>
+            </div>
+            <div class="card-body" id="rewards-body"></div>
+          </section>
+
+          <section class="card ab-card runs-card" aria-labelledby="runs-title">
+            <div class="card-header runs-header">
+              <div>
+                <h2 class="card-title" id="runs-title">最近运行</h2>
+                <p class="card-subtitle">包含运行中与已结束的记录；打开详情可查看尝试与验收摘要。</p>
+              </div>
+              <button type="button" class="btn btn-sm btn-outline-secondary" id="runs-refresh" disabled>刷新记录</button>
+            </div>
+            <div class="card-body runs-body" id="runs-list"></div>
+          </section>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <dialog class="ab-dialog" id="run-dialog" aria-labelledby="run-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title" id="run-dialog-title">运行详情</h2>
+        <p class="dialog-subtitle" id="run-dialog-subtitle"></p>
+      </div>
+      <button type="button" class="dialog-close" data-close-dialog="run-dialog" aria-label="关闭运行详情">×</button>
+    </div>
+    <div class="dialog-body" id="run-dialog-body"></div>
+  </dialog>
+
+  <dialog class="ab-dialog" id="registry-dialog" aria-labelledby="registry-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h2 class="dialog-title" id="registry-dialog-title">注册表设置</h2>
+        <p class="dialog-subtitle" id="registry-dialog-subtitle"></p>
+      </div>
+      <button type="button" class="dialog-close" data-close-dialog="registry-dialog" aria-label="关闭注册表设置">×</button>
+    </div>
+    <div class="dialog-body" id="registry-dialog-body"></div>
+  </dialog>
+
+  <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <noscript>
+    <p class="noscript-note">本机控制台需要启用 JavaScript。</p>
+  </noscript>
+</body>
+</html>

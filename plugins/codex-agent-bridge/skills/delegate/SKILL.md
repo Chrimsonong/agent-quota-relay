@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Delegate scoped implementation, test-writing or read-only review work from Codex to another local agent CLI (OpenCode `executor` agent, Qoder CN, CodeBuddy, GitHub Copilot CLI, TRAE) through the agent-bridge MCP tools. Use when the user asks to hand work to another CLI, to use OpenCode/Qoder/CodeBuddy/Copilot/TRAE, to parallelize or offload coding, or when a task is mechanical enough to delegate but still needs Codex review.
+description: Delegate scoped implementation, test-writing or read-only review work from a controller to registered local agents through the agent-bridge MCP tools. Agents can use ACP or CLI, including OpenCode, Qoder CN, CodeBuddy, GitHub Copilot CLI, TRAE and user-registered agents. Use when the user asks to hand work to another agent, use an installed assistant, or offload mechanical but verifiable coding work.
 ---
 
 # Delegating work with Agent Bridge
@@ -11,19 +11,22 @@ writes code or reads files; it never gets the last word.
 
 ## Before delegating
 
-1. Call `bridge_status` once per session (or when quota/cooldown may have
-   changed). Read `ready`, `auth`, `quota`, `cooldown` and `warnings`.
-2. Never delegate to an adapter whose `ready` is false. If every adapter is
-   blocked, report the exact reasons and ask the user which account to fix —
-   do not silently fall back to doing the work yourself unless the user asked.
-3. Pick the cheapest adapter that can do the job, in this order unless the user
-   or the config says otherwise: OpenCode (executor agent) → Qoder CN → CodeBuddy
-   → Copilot → TRAE. `bridge_status.order` already reflects the configured
-   priority.
-4. Use `mode: "read"` for reviews and explicitly scope tool permissions.
-   The bridge skips OpenCode in this mode because its CLI may still write.
+1. Call `bridge_agents` to discover registered agent ids, transports, capabilities,
+   permissions and models. Call `bridge_status` once per session (or when
+   quota/cooldown may have changed) and read `ready`, `auth`, `quota`, `cooldown`
+   and `warnings`.
+2. Never delegate to an agent whose `ready` is false. If every agent is blocked,
+   report the exact reasons and ask the user which account to fix — do not
+   silently fall back to doing the work yourself unless the user asked.
+3. Respect `bridge_status.routing[mode]` and each agent's `capabilities`. An agent
+   with `capabilities.read: false` is skipped for read tasks. Explicit user
+   instructions take priority over the saved order.
+4. Use `mode: "read"` for reviews. ACP workspace permissions reject edits in read
+   mode; CLI permissions are managed by the CLI itself.
 
 ## Low-quota stages (opt-in)
+
+Read `bridge_status.preferences.lowQuotaStages` before planning a write task. If it is enabled, use staged execution when the task can be split into independently verifiable deliverables and quota signals justify splitting. Use ordinary dispatch for a small or inseparable task. A specific instruction from the user takes priority.
 
 1. Before dispatch, plan each stage's deliverable, verification, preferred CLI and backup. Reserve capable adapters for hard-to-split stages. Reassess after each stage and keep the same adapter when it can finish the next one. Treat unknown quota as unknown.
 2. Dispatch one write stage at a time using `stage: { id, baseline, handoff? }`. Set `baseline` to the full commit ID of clean Git HEAD at the workspace root. Use `adapter` to pin the CLI or `order` for preflight alternatives.
@@ -112,8 +115,8 @@ quota.
 
 | Tool | Use |
 |---|---|
-| `bridge_status` | Probe installation, auth, quota signals, cooldown, and order. Use `live: true` only when a real model request is appropriate. |
-| `bridge_copilot_quota` | Look up Copilot account entitlements with the optional SDK. Use the user's confirmed GitHub login. An unavailable lookup means the balance is unknown. |
+| `bridge_agents` | Read-only discovery of registered agent ids, ACP/CLI transport, capabilities, permissions and models. |
+| `bridge_status` | Probe installation, auth, availability/cooldown signals, and order. Use `live: true` only when a real model request is appropriate. |
 | `bridge_run` | Start a delegated task. Returns `run_id` and waits briefly. |
 | `bridge_wait` | Follow a running task; returns progress or the finished run. |
 | `bridge_report` | Full evidence: attempts, verification output, changed files, cost, logs. |

@@ -5,8 +5,9 @@
 .DESCRIPTION
   Copies the plugin from .\plugins\codex-agent-bridge
   into %USERPROFILE%\.config\opencode\agent-bridge\plugin (a copy, not a link),
-  and leaves the state directory
+  and leaves the OpenCode-specific state directory
   (%USERPROFILE%\.config\opencode\agent-bridge\state) untouched.
+  Claude Code uses its own copy and state under %USERPROFILE%\.claude\agent-bridge.
 
   The MCP server entry lives in %USERPROFILE%\.config\opencode\opencode.json;
   this script does not edit that file, it only reminds you when the entry is
@@ -34,6 +35,7 @@ if (-not (Test-Path $source)) { throw "Plugin source not found: $source" }
 
 if (-not $Check) {
   New-Item -ItemType Directory -Force -Path $dest, $state | Out-Null
+  if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
   Write-Host "Copying $source -> $target ..."
   New-Item -ItemType Directory -Force -Path $target | Out-Null
   Copy-Item -Path (Join-Path $source '*') -Destination $target -Recurse -Force
@@ -44,7 +46,16 @@ $required = @(
   'server\mcp-server.mjs',
   'bin\agent-bridge.mjs',
   'src\config.mjs',
-  'src\runner.mjs'
+  'src\registry.mjs',
+  'src\adapters.mjs',
+  'src\acp-client.mjs',
+  'src\cli-result.mjs',
+  'src\opencode-acp.mjs',
+  'src\workspace-permission.mjs',
+  'src\runner.mjs',
+  'src\rewards.mjs',
+  'src\reminder.mjs',
+  'src\windows-toast.ps1'
 )
 foreach ($rel in $required) {
   $p = Join-Path $target $rel
@@ -70,8 +81,18 @@ if ($diffs.Count -gt 0) {
 
 $configPath = Join-Path $env:USERPROFILE '.config\opencode\opencode.json'
 $serverPath = (Join-Path $target 'server\mcp-server.mjs').Replace('\', '\\')
-$hasEntry = (Test-Path -LiteralPath $configPath) -and
-  ((Get-Content -LiteralPath $configPath -Raw -Encoding UTF8) -match '"agent-bridge"\s*:')
+$hasEntry = $false
+if (Test-Path -LiteralPath $configPath) {
+  try {
+    $parsedConfig = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $entry = $parsedConfig.mcp.'agent-bridge'
+    $hasEntry = $entry -and
+      $entry.environment.AGENT_BRIDGE_HOST -eq 'opencode' -and
+      $entry.environment.AGENT_BRIDGE_HOME -eq $state
+  } catch {
+    $hasEntry = $false
+  }
+}
 
 Write-Host ''
 Write-Host "Installed: $target"

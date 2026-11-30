@@ -92,6 +92,11 @@ test('deepMerge replaces arrays and keeps unrelated nested values', () => {
   assert.equal(merged.policy.noPush, true);
   assert.deepEqual(merged.order, ['a']);
   assert.deepEqual(deepMerge({ list: [1, 2] }, { list: [3] }).list, [3]);
+  const polluted = JSON.parse('{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}}}');
+  const safeMerged = deepMerge({ safe: true }, polluted);
+  assert.equal({}.polluted, undefined);
+  assert.equal(Object.prototype.hasOwnProperty.call(safeMerged, '__proto__'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(safeMerged, 'constructor'), false);
 });
 
 test('orderForMode honours read/write routing and explicit order', () => {

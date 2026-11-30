@@ -398,8 +398,8 @@ export function runProcess({
     }, Math.max(1000, timeoutMs));
 
     child.on('error', (error) => {
-      finish(-1, null, true);
       stderr = keep(stderr, String(error?.message ?? error), true);
+      finish(-1, null, true);
     });
     child.on('close', (code, signal) => finish(code, signal));
 
@@ -408,7 +408,7 @@ export function runProcess({
   });
 }
 
-export function killTree(pid) {
+export function killTree(pid, { force = false } = {}) {
   if (!pid) return;
   if (process.platform === 'win32') {
     try {
@@ -422,30 +422,45 @@ export function killTree(pid) {
     }
     return;
   }
-  try { process.kill(pid, 'SIGTERM'); } catch {}
+  try { process.kill(pid, force ? 'SIGKILL' : 'SIGTERM'); } catch {}
 }
 
-export async function acquireFileLock(lockFile, { timeoutMs = 30_000, staleMs = 6 * 60 * 60 * 1000, label = 'lock' } = {}) {
+export function tryAcquireFileLock(lockFile, { staleMs = 6 * 60 * 60 * 1000, label = 'lock' } = {}) {
   ensureDirSync(path.dirname(lockFile));
+  try {
+    const fd = fs.openSync(lockFile, 'wx');
+    try {
+      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: nowIso(), label }), 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    return () => {
+      try { fs.rmSync(lockFile, { force: true }); } catch {}
+    };
+  } catch (error) {
+    if (error?.code !== 'EEXIST') throw error;
+  }
+  const current = readJsonSync(lockFile, {}) || {};
+  // The owner record can be empty briefly after exclusive creation.
+  let age;
+  try {
+    age = Date.now() - fs.statSync(lockFile).mtimeMs;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if ((!current.pid && age > 2_000) || (current.pid && (!isPidAlive(current.pid) || age > staleMs))) {
+    try { fs.rmSync(lockFile, { force: true }); } catch {}
+  }
+  return null;
+}
+
+export async function acquireFileLock(lockFile, { timeoutMs = 30_000, staleMs, label = 'lock' } = {}) {
   const startedAt = Date.now();
   while (Date.now() - startedAt <= timeoutMs) {
-    try {
-      const fd = fs.openSync(lockFile, 'wx');
-      fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: nowIso(), label }), 'utf8');
-      fs.closeSync(fd);
-      return () => {
-        try { fs.rmSync(lockFile, { force: true }); } catch {}
-      };
-    } catch (error) {
-      if (error?.code !== 'EEXIST') throw error;
-      const current = readJsonSync(lockFile, {});
-      const age = Date.now() - Date.parse(current.at || 0);
-      if (!current.pid || !isPidAlive(current.pid) || age > staleMs) {
-        try { fs.rmSync(lockFile, { force: true }); } catch {}
-        continue;
-      }
-      await sleep(400);
-    }
+    const release = tryAcquireFileLock(lockFile, { staleMs, label });
+    if (release) return release;
+    await sleep(400);
   }
   const holder = readJsonSync(lockFile, {});
   throw new Error(`${label} busy: held by pid ${holder.pid ?? 'unknown'} since ${holder.at ?? 'unknown'}`);

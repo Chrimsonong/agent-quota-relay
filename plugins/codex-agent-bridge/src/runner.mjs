@@ -2,14 +2,14 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import {
-  ADAPTER_IDS,
   BRIDGE_HOME,
+  agentIds,
   bridgePaths,
   loadConfig,
   orderForMode,
   resolveAdapterBin,
 } from './config.mjs';
-import { ADAPTERS, buildInvocation, parseInvocationOutput } from './adapters.mjs';
+import { buildInvocation, executeInvocation, getAgentAdapter } from './adapters.mjs';
 import { probeAdapter } from './probe.mjs';
 import {
   applyFailureToState,
@@ -41,6 +41,11 @@ const MAX_INLINE_TEXT = 20_000;
 const MAX_VERIFY_TEXT = 12_000;
 const SNAPSHOT_LIMIT = 5000;
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', 'coverage', '.next', 'target', '.cache']);
+const RUN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,119}$/i;
+
+export function isValidRunId(id) {
+  return typeof id === 'string' && RUN_ID_PATTERN.test(id);
+}
 
 const DANGEROUS_VERIFY_RE = /(?:^|\s)(?:git\s+push|rm\s+-rf|Remove-Item\s+.*-Recurse|format\s+[a-z]:|shutdown\b|Stop-Computer\b)/i;
 
@@ -330,6 +335,12 @@ function normalizeRequest(request, config) {
 export async function runTask(input, { onUpdate } = {}) {
   const config = loadConfig();
   const request = normalizeRequest(input, config);
+  if (!isValidRunId(request.id)) {
+    return {
+      id: String(request.id || ''), request, status: 'failed', finishedAt: nowIso(),
+      attempts: [], skipped: [], error: { kind: 'input', message: 'Invalid run id.' },
+    };
+  }
   if (fs.existsSync(request.cwd)) {
     const conflict = workspaceStateConflict(request.cwd, BRIDGE_HOME);
     if (conflict) {
@@ -431,8 +442,8 @@ export async function runTask(input, { onUpdate } = {}) {
       }
       if (request.stage) {
         if (!request.adapter && input.order !== undefined) {
-          if (!Array.isArray(input.order) || input.order.length === 0 || input.order.some((id) => !ADAPTER_IDS.includes(id))) {
-            throw new Error('Staged order must list one or more known adapters.');
+          if (!Array.isArray(input.order) || input.order.length === 0 || input.order.some((id) => !agentIds(config).includes(id))) {
+            throw new Error('Staged order must list one or more known agents.');
           }
           // Only use the controller's candidates for this stage.
           request.order = [...new Set(input.order)];
@@ -453,19 +464,18 @@ export async function runTask(input, { onUpdate } = {}) {
 
     // Preflight is deliberately sequential: probe functions update the shared state file.
     for (const id of request.order) {
-      // OpenCode read runs are disabled for this release: skip before any probe,
-      // even for an explicit adapter or --force. Write runs are unaffected.
-      if (request.mode === 'read' && id === 'opencode') {
-        run.skipped.push({ adapter: id, reason: 'read mode: opencode is not probed or used for read runs' });
+      const cfg = config.adapters?.[id];
+      if (request.mode === 'read' && cfg?.capabilities?.read === false) {
+        run.skipped.push({ adapter: id, reason: 'read mode: this agent does not support read tasks' });
         continue;
       }
-      const cfg = config.adapters?.[id];
       if (!cfg || cfg.enabled === false) {
         run.skipped.push({ adapter: id, reason: 'disabled in config' });
         continue;
       }
-      if (!ADAPTERS[id]) {
-        run.skipped.push({ adapter: id, reason: 'unknown adapter' });
+      const adapter = getAgentAdapter(id, config);
+      if (!adapter) {
+        run.skipped.push({ adapter: id, reason: 'unknown agent' });
         continue;
       }
       const resolved = resolveAdapterBin(id, config);
@@ -488,6 +498,8 @@ export async function runTask(input, { onUpdate } = {}) {
       run.preflight.push({
         adapter: id,
         ready: probe.ready,
+        supported: probe.supported !== false,
+        transport: probe.transport,
         auth: probe.auth,
         quota: probe.quota.status,
         version: probe.version,
@@ -495,6 +507,10 @@ export async function runTask(input, { onUpdate } = {}) {
       });
       if (!probe.installed) {
         run.skipped.push({ adapter: id, reason: 'not installed' });
+        continue;
+      }
+      if (probe.supported === false) {
+        run.skipped.push({ adapter: id, reason: `${probe.transport} transport is not supported` });
         continue;
       }
       if (probe.auth === 'missing' && !input.force) {
@@ -525,7 +541,7 @@ export async function runTask(input, { onUpdate } = {}) {
 
     for (const id of candidates) {
       if (stopAll) break;
-      const adapter = ADAPTERS[id];
+      const adapter = getAgentAdapter(id, config);
       const adapterConfig = config.adapters?.[id] || {};
       const modelList = request.model
         ? [request.model]
@@ -591,12 +607,13 @@ export async function runTask(input, { onUpdate } = {}) {
             durationMs: 0, sessionId: null, text: '', cost: {}, usage: {}, error: invocation.error, meta: {},
           };
         } else {
-          const startedAt = Date.now();
-          const proc = await runProcess({
-            command: invocation.resolved.command,
-            args: invocation.args,
+          const { proc, result: invocationResult } = await executeInvocation(invocation, {
             cwd: request.cwd,
+            prompt,
             stdin: adapter.stdin ? prompt : undefined,
+            model,
+            mode: request.mode,
+            usageFile,
             timeoutMs: request.timeoutSec * 1000,
             maxOutputBytes: config.policy.maxOutputBytes || 8 * 1024 * 1024,
           });
@@ -609,16 +626,7 @@ export async function runTask(input, { onUpdate } = {}) {
             stdout: path.join(paths.logDir, `attempt-${attempt.index}.stdout.log`),
             stderr: path.join(paths.logDir, `attempt-${attempt.index}.stderr.log`),
           };
-          result = await parseInvocationOutput(id, {
-            model,
-            mode: request.mode,
-            code: proc.code,
-            timedOut: proc.timedOut,
-            durationMs: Date.now() - startedAt,
-            stdout: proc.stdout,
-            stderr: proc.stderr,
-            usageFile,
-          });
+          result = invocationResult;
         }
 
         if (result.ok && request.mode === 'read' && !result.text.trim()) {
@@ -812,7 +820,7 @@ export async function runTask(input, { onUpdate } = {}) {
 }
 
 export async function readRun(id) {
-  if (!id) return null;
+  if (!isValidRunId(id)) return null;
   const paths = bridgePaths(id);
   return readJson(paths.runFile, null);
 }
