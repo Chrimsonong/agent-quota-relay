@@ -12,6 +12,7 @@
     "status:live": "node ./bin/agent-bridge.mjs status --live",
     "doctor": "node ./bin/agent-bridge.mjs doctor",
     "test": "node --import ./tests/env-setup.mjs --test",
+    "test:ci": "node --import ./tests/env-setup.mjs --test tests/registry.test.mjs tests/cli-result.test.mjs tests/workspace-permission.test.mjs tests/custom-agents.test.mjs tests/opencode-acp.test.mjs tests/mcp-registry.test.mjs tests/console-hosts.test.mjs tests/console-registry.test.mjs",
     "test:mcp": "node --import ./tests/env-setup.mjs tests/mcp-handshake.mjs"
   },
   "engines": {
