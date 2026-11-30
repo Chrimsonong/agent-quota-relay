@@ -4,7 +4,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 
 它不是模型服务，也不显示账户余额；不会自动签到或绕过平台限制。需要查看余额时，建议使用 Pane 等成熟工具。仓库名为 `agent-quota-relay`，内部引擎、CLI 命令和 MCP 名称保留 `agent-bridge`，以兼容现有安装。本项目与 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot、TRAE、WorkBuddy 等厂商无隶属或背书关系；相关名称仅用于说明兼容对象。
 
-[English summary](README.en.md)
+[English README](README.en.md)
 
 > 这份 README 按**完全没接触过 MCP/ACP 的 Windows 用户**来写。你只需要会解压文件、在 PowerShell 里运行命令。遇到不懂的名词，先看下面的「先把名词说清楚」。
 
