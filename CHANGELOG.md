@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added a manual `workflow_dispatch` trigger to the CodeQL workflow.
+
 ## 0.5.1
 
 - Added a full English README with the same beginner-oriented console walkthrough and screenshots.
