@@ -1,6 +1,13 @@
 # Agent Quota Relay
 
-让一个 AI 带着几个编程助手一起做项目，用上各家已有的额度，并把每一步的改动和测试结果交回同一个对话。
+Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI 通过 MCP 把范围明确、可验证的任务交给执行 Agent；桥接器按优先级选择可用 Agent，独立重跑验收命令，并保留改动证据、用量和失败现场。它不是模型服务，也不代替执行 Agent 做最终决策。
+
+## 当前进度
+
+- **`main`：0.1.6 基线。** 内置 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot CLI、TRAE CLI 五个执行端，提供状态探测、派活、独立验收、运行证据和本机控制台。
+- **`feature/dynamic-agent-registry`：0.4.0 已完成，尚未合并 `main`。** 新增 ACP v1 与 CLI 双通道、用户级自定义 Agent/主控注册表、控制台注册管理、`bridge_agents` 发现工具，以及注册表、权限和运行 ID 的安全加固。该分支已通过 123 项测试、1 项 Windows 跳过、三端 MCP 握手和本地安装验证。
+
+0.4.0 的完整说明见 [功能分支 README](https://github.com/yanghongt/agent-quota-relay/blob/feature/dynamic-agent-registry/README.md)。下面的安装与使用文档对应 `main` 的 0.1.6；如需 ACP、自定义 Agent/主控或新版控制台管理，请使用功能分支。
 
 ## 适合谁
 
