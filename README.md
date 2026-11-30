@@ -8,6 +8,8 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 
 0.4.0 已合并到 `main`。
 
+`main` 由 Windows CI 验证 Node.js 20/22、MCP 握手和跟踪文件的秘密扫描；完整适配器集成工作流为手动触发，需要一台登记了 `agent-quota-relay` 标签的自托管 Windows 运行器。
+
 - 内置 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot CLI、TRAE CLI 五个执行 Agent。
 - OpenCode 支持原有 CLI 路径与可选 ACP v1 通道；自定义 Agent 也统一通过 ACP/CLI 接入。
 - 用户级注册表支持添加自定义 ACP Agent、CLI Agent 和 MCP 主控，各主控共享定义、隔离运行状态。
