@@ -270,6 +270,8 @@ http://127.0.0.1:4319/#token=一长串随机字符
 
 每个标签下是一列 Agent。**从上到下就是尝试顺序**：最上面的先试，失败或不可用再往下。
 
+![控制台调用配置页，使用演示数据](assets/screenshots/console-config.png)
+
 用右侧的 `↑` `↓` 按钮调整顺序。例如你想先让 CodeBuddy 做写任务：
 
 ```text
@@ -815,7 +817,7 @@ agent-quota-relay/
 │  ├─ skills/delegate/                  # Codex skill + CLI playbook
 │  └─ src/                              # 适配器、探测、执行器、状态、官方提醒
 ├─ README.md
-├─ README.en.md                         # 英文摘要
+├─ README.en.md                         # 完整英文版
 ├─ CHANGELOG.md
 ├─ CONTRIBUTING.md
 ├─ CODE_OF_CONDUCT.md

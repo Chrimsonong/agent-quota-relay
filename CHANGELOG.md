@@ -4,6 +4,7 @@
 
 - Added a full English README with the same beginner-oriented console walkthrough and screenshots.
 - Aligned the release source archive with `main`, so the released source ships the full English README.
+- Added the missing configuration screenshot and completed the Tabler attribution.
 
 ## 0.5.0
 
@@ -23,5 +24,5 @@
 
 ## 0.1.1
 
-- Initial Agent Bridge baseline with the built-in Codex, OpenCode, Qoder CN, CodeBuddy, GitHub Copilot CLI and TRAE CLI adapters.
+- Initial Agent Bridge baseline with the early built-in adapters (Codex, OpenCode, Qoder CN, CodeBuddy, GitHub Copilot CLI and TRAE CLI). Current releases ship five execution agents and no longer include Codex.
 - Added independent verification, evidence capture, run ledgers, and local console state views.

@@ -6,7 +6,7 @@ Agent Quota Relay includes the following third-party asset:
 
 - Files: `plugins/agent-quota-relay/server/console/vendor/tabler.min.css` and `tabler-LICENSE.txt`
 - License: MIT
-- Copyright: 2018-2026 The Tabler Authors
+- Copyright: 2018-2026 The Tabler Authors; includes code by Paweł Kuna (codecalm.net)
 - Source: https://github.com/tabler/tabler
 
 The full license text is kept next to the vendored file in
