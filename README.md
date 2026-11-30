@@ -604,7 +604,7 @@ npm test
 npm run test:mcp
 ```
 
-`npm test` 是完整测试套件，也是 CI 使用的入口；`npm run test:ci` 是更快的精选子集。提交改动前请至少跑完整套件和 MCP 握手，并确认没有把凭据、个人路径或真实任务日志写进仓库。贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)。
+`npm test` 是完整测试套件，也是 CI 使用的入口；`npm run test:ci` 是更快的精选子集。提交改动前请至少跑完整套件和 MCP 握手，并确认没有把凭据、个人路径或真实任务日志写进仓库。贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)，社区行为见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 
 ## 目录结构
 

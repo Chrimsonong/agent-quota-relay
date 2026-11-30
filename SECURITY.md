@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the current `0.4.x` release line. Older versions may receive a best-effort assessment only.
+Security fixes are provided for the current `0.4.x` release line on supported Node.js LTS versions (22 and 24). Older versions may receive a best-effort assessment only.
 
 ## Reporting a vulnerability
 
