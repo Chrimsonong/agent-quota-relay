@@ -6,13 +6,15 @@ Security fixes are provided for the current `0.4.x` release line. Older versions
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately through GitHub Security Advisories:
+> **Repository status:** this repository is currently private. GitHub private vulnerability reporting is available only for public repositories, so the report form described below is not available while the repository remains private. Until it is public, use an existing private channel with the maintainer and do not post vulnerability details publicly.
+
+When the repository is public, report suspected vulnerabilities privately through GitHub Security Advisories:
 
 1. Open the repository's **Security** tab.
 2. Choose **Report a vulnerability**.
 3. Include enough detail to reproduce and assess the issue.
 
-Do not open a public issue containing exploit details, credentials, tokens, private repository contents, or personal data. If private vulnerability reporting is unavailable, open a minimal public issue asking for a private contact channel without disclosing the vulnerability.
+Do not open a public issue containing exploit details, credentials, tokens, private repository contents, or personal data. If private vulnerability reporting is unavailable, contact the maintainer through an existing private channel and do not disclose the vulnerability publicly.
 
 Please include, where available:
 
