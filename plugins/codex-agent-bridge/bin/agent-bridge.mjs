@@ -8,21 +8,31 @@ import {
   CONFIG_PATH,
   LOGS_DIR,
   RUNS_DIR,
+  agentIds,
   loadConfig,
   normalizeOrder,
+  saveOrder,
 } from '../src/config.mjs';
-import { ADAPTER_IDS } from '../src/config.mjs';
-import { probeAll, formatStatus, runLiveProbe } from '../src/probe.mjs';
-import { formatCopilotQuota, isCopilotLogin, queryCopilotQuota } from '../src/copilot-quota-client.mjs';
+import {
+  REGISTRY_PATH,
+  listRegistry,
+  loadRegistry,
+  removeAgentDefinition,
+  removeControllerDefinition,
+  saveAgentDefinition,
+  saveControllerDefinition,
+  setRegistryEnabled,
+} from '../src/registry.mjs';
+import { probeAll, probeAdapter, formatStatus, runLiveProbe } from '../src/probe.mjs';
 import { runTask, readRun, isTerminal, formatRun } from '../src/runner.mjs';
+import { REWARD_IDS, clearRewardConfirmation, confirmReward, getRewardsView } from '../src/rewards.mjs';
+import { configureReminder, getReminderSettings, openOfficialEntry, reminderStatus, runDailyReminder, showRewardToast } from '../src/reminder.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
   acquireFileLock,
   formatDuration,
   nowIso,
-  readJsonSync,
   truncate,
-  writeJsonSync,
 } from '../src/util.mjs';
 import { RUN_LOCK } from '../src/config.mjs';
 
@@ -30,7 +40,12 @@ const HELP = `Agent Quota Relay - delegate coding and verification work across l
 
 Usage:
   agent-bridge status [--live] [--refresh] [--json] [--order opencode,qoder,codebuddy,copilot,trae]
-  agent-bridge quota --login <github-login> [--json]
+  agent-bridge rewards status [--json]
+  agent-bridge rewards open <workbuddy|trae|qoder>
+  agent-bridge rewards confirm <workbuddy|trae|qoder>
+  agent-bridge rewards clear <workbuddy|trae|qoder>
+  agent-bridge rewards reminder on|off [--time HH:MM]
+  agent-bridge rewards remind
   agent-bridge run --task <text> --cwd <dir> [options]
   agent-bridge run --task-file <file> --cwd <dir> [options]
   agent-bridge run --request-file <json> [options]
@@ -38,7 +53,17 @@ Usage:
   agent-bridge report [run-id] [--json]
   agent-bridge smoke --adapter <id> [--json]
   agent-bridge doctor [--json]
-  agent-bridge config [get|set-order <order>]
+  agent-bridge agents list [--json]
+  agent-bridge agents add --file <agent.json>
+  agent-bridge agents remove <id>
+  agent-bridge agents test <id> [--json]
+  agent-bridge controllers list [--json]
+  agent-bridge controllers add --id <id> --label <name> --bridge-home <dir>
+  agent-bridge controllers remove <id>
+  agent-bridge registry status [--json]
+  agent-bridge registry on|off
+  agent-bridge config [get|set-order <order> [--mode read|write]]
+  agent-bridge console [--no-open] [--port <port>]
 
 Run options:
   --mode write|read          write (default) or read-only review
@@ -54,8 +79,9 @@ Run options:
 
 Optional staged runs use "stage": { "id", "baseline", "handoff" } in --request-file.
 
-Adapters: opencode, qoder, codebuddy, copilot, trae
+Adapters: dynamic registry plus built-in agents (run agents list)
 State: ${BRIDGE_HOME}
+Registry: ${REGISTRY_PATH}
 `;
 
 function fail(message, code = 2) {
@@ -72,8 +98,10 @@ function parse(argv) {
       help: { type: 'boolean', short: 'h' },
       json: { type: 'boolean' },
       live: { type: 'boolean' },
+      'no-open': { type: 'boolean' },
+      port: { type: 'string' },
       refresh: { type: 'boolean' },
-      login: { type: 'string' },
+      time: { type: 'string' },
       force: { type: 'boolean' },
       task: { type: 'string' },
       'task-file': { type: 'string' },
@@ -87,12 +115,15 @@ function parse(argv) {
       timeout: { type: 'string' },
       'max-attempts': { type: 'string' },
       id: { type: 'string' },
+      file: { type: 'string' },
+      label: { type: 'string' },
+      'bridge-home': { type: 'string' },
     },
   });
 }
 
-function orderList(value) {
-  return normalizeOrder(String(value || '').split(/[,\s]+/).filter(Boolean));
+function orderList(value, config) {
+  return normalizeOrder(String(value || '').split(/[,\s]+/).filter(Boolean), config);
 }
 
 function printJson(value) {
@@ -101,7 +132,7 @@ function printJson(value) {
 
 async function cmdStatus(values) {
   const config = loadConfig();
-  const order = values.order ? orderList(values.order) : config.order;
+  const order = values.order ? orderList(values.order, config) : config.order;
   const live = !!values.live;
   let release = null;
   if (live) {
@@ -152,7 +183,7 @@ async function cmdRun(values, positionals) {
     mode: values.mode || request.mode || 'write',
     verify: values.verify ?? request.verify ?? [],
     order: values.order
-      ? (request.stage === undefined ? orderList(values.order) : values.order.split(/[,\s]+/).filter(Boolean))
+      ? (request.stage === undefined ? orderList(values.order, loadConfig()) : values.order.split(/[,\s]+/).filter(Boolean))
       : request.order,
     adapter: values.adapter || request.adapter,
     model: values.model || request.model,
@@ -193,9 +224,9 @@ async function cmdReport(values, positionals) {
 
 async function cmdSmoke(values) {
   const id = values.adapter;
-  if (!id) { fail('smoke requires --adapter <opencode|qoder|codebuddy|copilot|trae>.'); return; }
-  if (!ADAPTER_IDS.includes(id)) { fail(`Unknown adapter: ${id}`); return; }
+  if (!id) { fail('smoke requires --adapter <registered-agent-id>.'); return; }
   const config = loadConfig();
+  if (!agentIds(config).includes(id)) { fail(`Unknown agent: ${id}`); return; }
   let release = null;
   try {
     release = await acquireFileLock(RUN_LOCK, { timeoutMs: 15_000, label: 'agent-bridge smoke' });
@@ -252,7 +283,7 @@ async function cmdDoctor(values) {
   process.exitCode = ok ? 0 : 1;
 }
 
-function cmdConfig(values, positionals) {
+async function cmdConfig(values, positionals) {
   const action = positionals[0] || 'get';
   if (action === 'get') {
     const config = loadConfig();
@@ -261,16 +292,176 @@ function cmdConfig(values, positionals) {
     return;
   }
   if (action === 'set-order') {
-    const order = orderList(positionals[1] || values.order);
+    const order = orderList(positionals[1] || values.order, loadConfig());
     if (!positionals[1] && !values.order) { fail('set-order requires an order, e.g. opencode,qoder,codebuddy,copilot,trae'); return; }
-    const existing = readJsonSync(CONFIG_PATH, {}) || {};
-    existing.order = order;
-    existing.routing = { ...(existing.routing || {}), write: order, read: order };
-    writeJsonSync(CONFIG_PATH, existing);
-    process.stdout.write(`order set: ${order.join(' -> ')}\n`);
+    const saved = saveOrder(order, values.mode);
+    process.stdout.write(`order set: ${saved.join(' -> ')}\n`);
     return;
   }
   fail(`Unknown config action: ${action}. Use get or set-order.`);
+}
+
+async function cmdAgents(values, positionals) {
+  const action = positionals[0] || 'list';
+  const config = loadConfig();
+  if (action === 'list') {
+    const agents = agentIds(config).map((id) => {
+      const cfg = config.adapters[id];
+      return {
+        id,
+        label: cfg.label || id,
+        enabled: cfg.enabled !== false,
+        transport: cfg.transport === 'acp' ? 'acp' : 'cli',
+        capabilities: cfg.capabilities || { read: true, write: true },
+        permissions: cfg.permissions || 'agent-managed',
+        models: cfg.models || {},
+        source: cfg.source || 'builtin',
+      };
+    });
+    if (values.json) printJson({ registry: REGISTRY_PATH, agents });
+    else process.stdout.write(`${agents.map((agent) => `${agent.id}\t${agent.transport}\t${agent.label}\t${agent.enabled ? 'enabled' : 'disabled'}`).join('\n')}\n`);
+    return;
+  }
+  if (action === 'add') {
+    if (!values.file) { fail('agents add requires --file <agent.json>.'); return; }
+    try {
+      const definition = JSON.parse(fs.readFileSync(path.resolve(values.file), 'utf8'));
+      const saved = saveAgentDefinition(definition);
+      if (values.json) printJson(saved);
+      else process.stdout.write(`agent added: ${saved.id}\n`);
+    } catch (error) {
+      fail(error.message);
+    }
+    return;
+  }
+  if (action === 'remove') {
+    const id = positionals[1];
+    if (!id) { fail('agents remove requires <id>.'); return; }
+    try {
+      const registry = removeAgentDefinition(id);
+      if (values.json) printJson(registry);
+      else process.stdout.write(`agent removed: ${id.toLowerCase()}\n`);
+    } catch (error) {
+      fail(error.message);
+    }
+    return;
+  }
+  if (action === 'test') {
+    const id = positionals[1];
+    if (!id) { fail('agents test requires <id>.'); return; }
+    if (!agentIds(config).includes(id)) { fail(`Unknown agent: ${id}`); return; }
+    const result = await probeAdapter(id, { config, refresh: true });
+    if (values.json) printJson(result);
+    else process.stdout.write(`${formatStatus({ generatedAt: nowIso(), order: [id], routing: config.routing, adapters: [{ ...result, order: 1 }], summary: { ready: result.ready ? [id] : [], blocked: result.ready ? [] : [{ id, reason: 'not ready' }] } })}\n`);
+    process.exitCode = result.ready ? 0 : 1;
+    return;
+  }
+  fail(`Unknown agents action: ${action}. Use list, add, remove, or test.`);
+}
+
+async function cmdControllers(values, positionals) {
+  const action = positionals[0] || 'list';
+  const registry = loadRegistry();
+  if (action === 'list') {
+    const controllers = Object.values(registry.controllers);
+    if (values.json) printJson({ registry: REGISTRY_PATH, controllers });
+    else process.stdout.write(`${controllers.map((item) => `${item.id}\t${item.label}\t${item.bridgeHome}`).join('\n')}\n`);
+    return;
+  }
+  if (action === 'add') {
+    const id = values.id || positionals[1];
+    if (!id || !values['bridge-home']) { fail('controllers add requires --id <id> and --bridge-home <dir>.'); return; }
+    try {
+      const saved = saveControllerDefinition({ id, label: values.label || id, bridgeHome: values['bridge-home'] });
+      if (values.json) printJson(saved);
+      else process.stdout.write(`controller added: ${saved.id}\n`);
+    } catch (error) {
+      fail(error.message);
+    }
+    return;
+  }
+  if (action === 'remove') {
+    const id = positionals[1];
+    if (!id) { fail('controllers remove requires <id>.'); return; }
+    try {
+      const next = removeControllerDefinition(id);
+      if (values.json) printJson(next);
+      else process.stdout.write(`controller removed: ${id.toLowerCase()}\n`);
+    } catch (error) {
+      fail(error.message);
+    }
+    return;
+  }
+  fail(`Unknown controllers action: ${action}. Use list, add, or remove.`);
+}
+
+async function cmdRegistry(values, positionals) {
+  const action = positionals[0] || 'status';
+  if (action === 'status') {
+    const registry = listRegistry();
+    if (values.json) printJson(registry);
+    else process.stdout.write(`${JSON.stringify(registry, null, 2)}\n`);
+    return;
+  }
+  if (action === 'on' || action === 'off') {
+    const registry = setRegistryEnabled(action === 'on');
+    if (values.json) printJson(registry);
+    else process.stdout.write(`registry ${action === 'on' ? 'enabled' : 'disabled'}\n`);
+    return;
+  }
+  fail(`Unknown registry action: ${action}. Use status, on, or off.`);
+}
+
+async function cmdRewards(values, positionals) {
+  const action = positionals[0] || 'status';
+  const platform = positionals[1];
+  if (action === 'status') {
+    const result = { rewards: await getRewardsView(), reminder: await reminderStatus() };
+    if (values.json) printJson(result);
+    else process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    return;
+  }
+  if (action === 'open') {
+    if (!REWARD_IDS.includes(platform)) { fail('rewards open requires workbuddy, trae, or qoder.'); return; }
+    printJson(await openOfficialEntry(platform));
+    return;
+  }
+  if (action === 'confirm') {
+    if (!REWARD_IDS.includes(platform)) { fail('rewards confirm requires workbuddy, trae, or qoder.'); return; }
+    printJson(await confirmReward(platform));
+    return;
+  }
+  if (action === 'clear') {
+    if (!REWARD_IDS.includes(platform)) { fail('rewards clear requires workbuddy, trae, or qoder.'); return; }
+    printJson(await clearRewardConfirmation(platform));
+    return;
+  }
+  if (action === 'reminder') {
+    const mode = positionals[1];
+    if (mode === 'status') {
+      printJson({ settings: await getReminderSettings(), task: await reminderStatus() });
+      return;
+    }
+    if (!['on', 'off'].includes(mode)) { fail('rewards reminder requires on, off, or status.'); return; }
+    const current = await getReminderSettings();
+    const result = await configureReminder({
+      enabled: mode === 'on',
+      time: values.time || current.time,
+      platforms: current.platforms,
+    });
+    printJson(result);
+    return;
+  }
+  if (action === 'remind') {
+    printJson(await runDailyReminder());
+    return;
+  }
+  if (action === 'toast') {
+    if (!REWARD_IDS.includes(platform)) { fail('rewards toast requires workbuddy, trae, or qoder.'); return; }
+    printJson(await showRewardToast(platform));
+    return;
+  }
+  fail(`Unknown rewards action: ${action}. Use status, open, confirm, clear, reminder, remind, or toast.`);
 }
 
 async function main() {
@@ -284,16 +475,9 @@ async function main() {
     case 'status':
       await cmdStatus(values);
       break;
-    case 'quota': {
-      if (!isCopilotLogin(values.login)) {
-        fail('quota requires --login <github-login>.');
-        return;
-      }
-      const snapshot = await queryCopilotQuota(values.login);
-      if (values.json) printJson(snapshot);
-      else process.stdout.write(`${formatCopilotQuota(snapshot)}\n`);
+    case 'rewards':
+      await cmdRewards(values, positionals.slice(1));
       break;
-    }
     case 'run':
       await cmdRun(values, positionals.slice(1));
       break;
@@ -309,9 +493,28 @@ async function main() {
     case 'doctor':
       await cmdDoctor(values);
       break;
-    case 'config':
-      cmdConfig(values, positionals.slice(1));
+    case 'agents':
+      await cmdAgents(values, positionals.slice(1));
       break;
+    case 'controllers':
+      await cmdControllers(values, positionals.slice(1));
+      break;
+    case 'registry':
+      await cmdRegistry(values, positionals.slice(1));
+      break;
+    case 'config':
+      await cmdConfig(values, positionals.slice(1));
+      break;
+    case 'console': {
+      const port = values.port === undefined ? 0 : Number(values.port);
+      if (!Number.isSafeInteger(port) || port < 0 || port > 65535) {
+        fail('Console port must be between 0 and 65535.');
+        return;
+      }
+      const { launchLocalConsole } = await import('../server/local-console.mjs');
+      await launchLocalConsole({ open: !values['no-open'], port });
+      break;
+    }
     default:
       fail(`Unknown command: ${command}\n\n${HELP}`);
   }

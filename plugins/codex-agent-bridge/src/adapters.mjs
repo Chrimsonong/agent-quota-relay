@@ -10,7 +10,9 @@ import {
   sumFinite,
   truncate,
 } from './util.mjs';
-import { resolveAdapterBin } from './config.mjs';
+import { DEFAULT_CONFIG, agentIds, opencodeTransport, resolveAdapterBin } from './config.mjs';
+import { runAcp } from './acp-client.mjs';
+import { parseBridgeResult } from './cli-result.mjs';
 import { parseResetAt } from './state.mjs';
 
 export const SMOKE_PROMPT = 'Reply with exactly OK and nothing else. Do not run commands, do not use tools, do not modify any files.';
@@ -428,21 +430,41 @@ export const ADAPTERS = {
     smokeModel: 'opencodego/glm-5.3#high',
     async probeStatic(resolved, config) {
       const timeoutMs = (config.probe?.versionTimeoutSec || 20) * 1000;
-      const run = await runProcess({
+      const versionRun = await runProcess({
         command: resolved.command,
         args: [...resolved.prefixArgs, '--version'],
         timeoutMs,
       });
-      const text = `${run.stdout}\n${run.stderr}`.trim();
+      const versionText = `${versionRun.stdout}\n${versionRun.stderr}`.trim();
+      if (opencodeTransport(config) !== 'acp') {
+        return {
+          version: versionText.match(/\d+\.\d+\.\d+/)?.[0] || null,
+          auth: 'unknown',
+          notes: [
+            'auth comes from the local opencode config; verified on the first live call',
+            'each run initializes .opencode/memory/{project.md,.gitignore} in the target workspace (self-gitignored)',
+          ],
+          warnings: [],
+          rawStatus: truncate(versionText, 300),
+        };
+      }
+      const acpRun = await runProcess({
+        command: resolved.command,
+        args: [...resolved.prefixArgs, 'acp', '--help'],
+        timeoutMs,
+      });
+      const acpText = `${acpRun.stdout}\n${acpRun.stderr}`.trim();
+      const supported = versionRun.code === 0 && acpRun.code === 0;
       return {
-        version: text.match(/\d+\.\d+\.\d+/)?.[0] || null,
+        version: versionText.match(/\d+\.\d+\.\d+/)?.[0] || null,
+        supported,
         auth: 'unknown',
         notes: [
+          'ACP v1 over newline-delimited JSON-RPC on stdio',
           'auth comes from the local opencode config; verified on the first live call',
-          'each run initializes .opencode/memory/{project.md,.gitignore} in the target workspace (self-gitignored)',
         ],
-        warnings: [],
-        rawStatus: truncate(text, 300),
+        warnings: supported ? [] : ['OpenCode ACP is unavailable; check `opencode --version` and `opencode acp --help`.'],
+        rawStatus: truncate(`${versionText}\n${acpText}`, 600),
       };
     },
   },
@@ -603,25 +625,190 @@ export const ADAPTERS = {
   },
 };
 
-export function adapterIds() {
-  return Object.keys(ADAPTERS);
+function renderCliArgs(template, { model, prompt, cwd, usageFile, mode }) {
+  const values = {
+    model: model || '',
+    prompt: prompt || '',
+    cwd: cwd || '',
+    usageFile: usageFile || '',
+    mode: mode || 'write',
+  };
+  return template.map((arg) => arg.replace(/\{\{(model|prompt|cwd|usageFile|mode)\}\}/g, (_, key) => values[key]));
+}
+
+function genericAdapter(id, cfg) {
+  return {
+    id,
+    label: cfg.label || id,
+    transport: cfg.transport,
+    stdin: cfg.stdin === 'prompt',
+    smokeModel: cfg.models?.smoke?.[0] || null,
+    capabilities: cfg.capabilities || { read: true, write: true },
+    permissions: cfg.permissions || 'agent-managed',
+    source: cfg.source || 'registry',
+    buildArgs(context) {
+      return renderCliArgs(cfg.cli?.args || [], context);
+    },
+    parse(input) {
+      const parsed = parseBridgeResult(input);
+      return resultBase({
+        id,
+        model: input.model,
+        mode: input.mode,
+        code: input.code,
+        timedOut: input.timedOut,
+        durationMs: input.durationMs,
+        sessionId: parsed.sessionId,
+        text: parsed.text,
+        cost: parsed.cost,
+        usage: parsed.usage,
+        error: parsed.error,
+        meta: parsed.meta,
+      });
+    },
+    async probeStatic(resolved, config) {
+      const timeoutMs = Number(config.probe?.versionTimeoutSec || 20) * 1000;
+      const versionRun = await runProcess({
+        command: resolved.command,
+        args: [...resolved.prefixArgs, '--version'],
+        timeoutMs,
+      });
+      const versionText = `${versionRun.stdout}\n${versionRun.stderr}`.trim();
+      if (cfg.transport !== 'acp') {
+        return {
+          version: versionText.match(/\d+\.\d+\.\d+(?:[-+][^\s]+)?/)?.[0] || null,
+          supported: true,
+          auth: 'unknown',
+          notes: ['custom CLI agent; authentication is managed by the agent'],
+          warnings: versionRun.code === 0 ? [] : ['The agent did not accept --version; static version is unknown.'],
+          rawStatus: truncate(versionText, 600),
+        };
+      }
+      const helpRun = await runProcess({
+        command: resolved.command,
+        args: [...resolved.prefixArgs, '--help'],
+        timeoutMs,
+      });
+      const helpText = `${helpRun.stdout}\n${helpRun.stderr}`.trim();
+      const supported = helpRun.code === 0;
+      return {
+        version: versionText.match(/\d+\.\d+\.\d+(?:[-+][^\s]+)?/)?.[0] || null,
+        supported,
+        auth: 'unknown',
+        notes: ['custom ACP v1 agent; authentication is managed by the agent'],
+        warnings: supported ? [] : ['The configured ACP command did not accept --help.'],
+        rawStatus: truncate(`${versionText}\n${helpText}`, 600),
+      };
+    },
+  };
+}
+
+export function getAgentAdapter(id, config) {
+  if (Object.prototype.hasOwnProperty.call(ADAPTERS, id)) return ADAPTERS[id];
+  const cfg = config?.adapters && Object.prototype.hasOwnProperty.call(config.adapters, id) ? config.adapters[id] : null;
+  return cfg ? genericAdapter(id, cfg) : null;
+}
+
+export function adapterIds(config = DEFAULT_CONFIG) {
+  return agentIds(config);
 }
 
 export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFile }) {
-  const adapter = ADAPTERS[id];
+  const adapter = getAgentAdapter(id, config);
+  const cfg = config.adapters?.[id];
+  if (!adapter || !cfg) return { resolved: { available: false, reason: 'unknown agent' }, error: { kind: 'env', message: 'unknown agent' } };
   const resolved = resolveAdapterBin(id, config);
   if (!resolved.available) {
     return { resolved, error: { kind: 'env', message: resolved.reason } };
   }
-  const args = [
-    ...resolved.prefixArgs,
-    ...adapter.buildArgs({ mode, model, cwd, prompt, usageFile, config }),
-  ];
-  return { adapter, resolved, args };
+  const transport = cfg.transport === 'acp' ? 'acp' : 'cli';
+  const customCommand = Array.isArray(cfg.command) && cfg.command.length > 0;
+  const args = transport === 'acp'
+    ? (customCommand ? [...resolved.prefixArgs] : [...resolved.prefixArgs, 'acp'])
+    : [
+      ...resolved.prefixArgs,
+      ...adapter.buildArgs({ mode, model, cwd, prompt, usageFile, config }),
+    ];
+  return { adapter, resolved, args, transport, agentConfig: cfg };
+}
+
+export async function executeInvocation(invocation, { cwd, prompt, stdin, model, mode, usageFile, timeoutMs, maxOutputBytes, allowPermissions = true }) {
+  if (invocation.transport === 'acp') {
+    const { proc, outcome } = await runAcp({
+      resolved: invocation.resolved,
+      args: invocation.args,
+      cwd,
+      prompt,
+      model,
+      mode,
+      timeoutMs,
+      maxOutputBytes,
+      allowPermissions,
+      acpOptions: invocation.agentConfig?.acp || {},
+    });
+    return {
+      proc,
+      result: resultBase({
+        id: invocation.adapter.id,
+        model,
+        mode,
+        code: proc.code,
+        timedOut: proc.timedOut,
+        durationMs: proc.durationMs,
+        sessionId: outcome.sessionId,
+        text: outcome.text,
+        cost: outcome.cost,
+        usage: outcome.usage,
+        error: outcome.error,
+        meta: outcome.meta,
+      }),
+    };
+  }
+
+  const startedAt = Date.now();
+  const proc = await runProcess({
+    command: invocation.resolved.command,
+    args: invocation.args,
+    cwd,
+    stdin,
+    timeoutMs,
+    maxOutputBytes,
+  });
+  const result = await parseInvocationOutput(invocation.adapter.id, {
+    model,
+    mode,
+    code: proc.code,
+    timedOut: proc.timedOut,
+    durationMs: Date.now() - startedAt,
+    stdout: proc.stdout,
+    stderr: proc.stderr,
+    spawnError: proc.spawnError,
+    implementation: invocation.adapter,
+    usageFile,
+  });
+  return { proc, result };
 }
 
 export async function parseInvocationOutput(id, input) {
-  const adapter = ADAPTERS[id];
+  const adapter = input.implementation || ADAPTERS[id];
+  if (input.spawnError) {
+    return resultBase({
+      id,
+      model: input.model,
+      mode: input.mode,
+      code: input.code,
+      timedOut: input.timedOut,
+      durationMs: input.durationMs,
+      error: classifyError({
+        code: input.code,
+        timedOut: input.timedOut,
+        stdout: input.stdout,
+        stderr: input.stderr,
+        text: input.stderr,
+        spawnError: true,
+      }),
+    });
+  }
   return adapter.parse({ id, ...input });
 }
 

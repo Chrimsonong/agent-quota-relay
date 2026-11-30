@@ -1,5 +1,5 @@
 import { BRIDGE_HOST, loadConfig, resolveAdapterBin } from './config.mjs';
-import { ADAPTERS, SMOKE_PROMPT, buildInvocation, parseInvocationOutput } from './adapters.mjs';
+import { SMOKE_PROMPT, buildInvocation, executeInvocation, getAgentAdapter } from './adapters.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -105,17 +105,20 @@ export function quotaFromState(id, state, cooldown, staticInfo) {
   };
 }
 
-export async function probeAdapter(id, { config = loadConfig(), live = false, refresh = false } = {}) {
+export async function probeAdapter(id, { config = loadConfig(), live = false, refresh = false, cachedOnly = false } = {}) {
   const state = loadState();
   const cooldown = cooldownActive(id, state);
   const resolved = resolveAdapterBin(id, config);
-  const currentHost = id === BRIDGE_HOST;
+  const cfg = config.adapters?.[id] || {};
+  const adapter = getAgentAdapter(id, config);
+  const currentHost = (cfg.hostId || id) === BRIDGE_HOST;
+  const transport = cfg.transport === 'acp' ? 'acp' : 'cli';
   const cached = state.adapters?.[id]?.staticCache;
   const ttl = Number(config.probe?.ttlMs || 300_000);
   let staticInfo = null;
   let cacheHit = false;
 
-  if (!currentHost && !refresh && cached?.at && Date.now() - Date.parse(cached.at) < ttl) {
+  if (!currentHost && !refresh && cached?.transport === transport && cached?.at && Date.now() - Date.parse(cached.at) < ttl) {
     staticInfo = cached.data;
     cacheHit = true;
   }
@@ -133,9 +136,11 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
           ? 'Adapter is disabled in config; it is listed but never selected.'
           : 'Adapter is not installed or its configured path is invalid.'],
       };
+    } else if (cachedOnly) {
+      staticInfo = { version: null, auth: 'unknown', notes: [], warnings: [] };
     } else {
       try {
-        staticInfo = await ADAPTERS[id].probeStatic(resolved, config);
+        staticInfo = await adapter.probeStatic(resolved, config);
       } catch {
         staticInfo = {
           version: null,
@@ -145,8 +150,8 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
         };
       }
     }
-    if (resolved.available) {
-      updateAdapterState(id, { staticCache: { at: nowIso(), data: staticInfo } });
+    if (resolved.available && !cachedOnly) {
+      updateAdapterState(id, { staticCache: { at: nowIso(), transport, data: staticInfo } });
     }
   }
 
@@ -154,16 +159,21 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
   const ledger = ledgerSummary(id);
   const quota = quotaFromState(id, state, cooldown, staticInfo);
   const auth = cooldown?.kind === 'auth' ? 'missing' : (staticInfo.auth || 'unknown');
-  const ready = !!resolved.available && !cooldown && auth !== 'missing' && quota.status !== 'exhausted';
+  const ready = !!resolved.available && !cooldown && auth !== 'missing' && quota.status !== 'exhausted' && staticInfo?.supported !== false;
 
   const item = {
     id,
-    label: ADAPTERS[id].label,
+    label: cfg.label || adapter.label,
+    transport,
+    capabilities: cfg.capabilities || adapter.capabilities || { read: true, write: true },
+    permissions: cfg.permissions || adapter.permissions || 'agent-managed',
+    source: cfg.source || adapter.source || 'builtin',
     installed: !!resolved.available,
-    disabled: resolved.reason === 'disabled in config' || id === BRIDGE_HOST,
+    disabled: resolved.reason === 'disabled in config' || currentHost,
     entry: resolved.entry || null,
     entryKind: resolved.kind || null,
     version: staticInfo.version || null,
+    supported: staticInfo?.supported !== false,
     auth,
     account: staticInfo.account || null,
     plan: staticInfo.plan || null,
@@ -186,7 +196,7 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
       : null,
   };
 
-  if (live && resolved.available) {
+  if (live && resolved.available && staticInfo?.supported !== false) {
     // A known-exhausted adapter would just burn 60-90s to fail again. Recheck
     // only when the caller explicitly asks to refresh.
     if (quota.status === 'exhausted' && !refresh) {
@@ -208,13 +218,15 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
 
 export async function runLiveProbe(id, { config = loadConfig(), resolved = null } = {}) {
   const bin = resolved || resolveAdapterBin(id, config);
+  const cfg = config.adapters?.[id] || {};
+  const adapter = getAgentAdapter(id, config);
   const started = Date.now();
   if (!bin.available) {
     const error = { kind: 'env', message: bin.reason };
     updateAdapterState(id, { live: { at: nowIso(), ok: false, latencyMs: 0, error } });
     return { at: nowIso(), ok: false, latencyMs: 0, error };
   }
-  const model = config.adapters?.[id]?.models?.smoke?.[0] || ADAPTERS[id].smokeModel;
+  const model = config.adapters?.[id]?.models?.smoke?.[0] || adapter.smokeModel;
   const mode = 'read';
   // Never smoke-test inside the plugin source tree: a read-mode CLI that still
   // has write permission would otherwise be able to edit the bridge itself.
@@ -222,23 +234,23 @@ export async function runLiveProbe(id, { config = loadConfig(), resolved = null 
   const usageFile = id === 'copilot' ? `${process.env.TEMP || process.cwd()}\\agent-bridge-copilot-${Date.now()}.json` : null;
   const invocation = buildInvocation(id, { config, mode, model, cwd, prompt: SMOKE_PROMPT, usageFile });
   const timeoutMs = Number(config.probe?.liveTimeoutSec || 120) * 1000;
-  let run;
+  let executed;
   try {
-    run = await runProcess({
-      command: invocation.resolved.command,
-      args: invocation.args,
+    executed = await executeInvocation(invocation, {
       cwd,
-      stdin: ADAPTERS[id].stdin ? SMOKE_PROMPT : undefined,
+      prompt: SMOKE_PROMPT,
+      stdin: adapter.stdin ? SMOKE_PROMPT : undefined,
+      model,
+      mode,
+      usageFile,
       timeoutMs,
       maxOutputBytes: 2 * 1024 * 1024,
+      allowPermissions: false,
     });
   } finally {
     try { fs.rmSync(cwd, { recursive: true, force: true }); } catch { /* best effort */ }
   }
-  const result = await parseInvocationOutput(id, {
-    model, mode, code: run.code, timedOut: run.timedOut, durationMs: run.durationMs,
-    stdout: run.stdout, stderr: run.stderr, usageFile,
-  });
+  const result = executed.result;
   const live = {
     at: nowIso(),
     ok: result.ok,
@@ -246,6 +258,14 @@ export async function runLiveProbe(id, { config = loadConfig(), resolved = null 
     cost: result.cost,
     error: result.error ? { kind: result.error.kind, message: truncate(result.error.message, 800) } : null,
     model,
+    transport: invocation.transport,
+    sessionId: result.sessionId || null,
+    text: truncate(result.text || '', 800),
+    stopReason: result.meta?.stopReason || null,
+    permissions: result.meta?.permissions || null,
+    toolCalls: result.meta?.toolCalls || null,
+    meta: result.meta || null,
+    processExited: executed.proc.code === 0 && !executed.proc.spawnError && !executed.proc.timedOut,
     quotaExceeded: result.error?.kind === 'quota',
   };
   updateAdapterState(id, { live });
@@ -287,10 +307,12 @@ export async function probeAll(options = {}) {
     host: BRIDGE_HOST,
     generatedAt: nowIso(),
     order,
+    routing: config.routing,
+    preferences: { lowQuotaStages: config.preferences?.lowQuotaStages === true },
     adapters: items.map((item, index) => ({ ...item, order: index + 1 })),
     summary: {
       ready: items.filter((i) => i.ready).map((i) => i.id),
-      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.id === BRIDGE_HOST ? 'current host' : i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
+      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.id === BRIDGE_HOST ? 'current host' : i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.supported === false ? `${i.transport} unsupported` : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
     },
   };
 }
@@ -299,11 +321,15 @@ export function formatStatus(status) {
   const lines = [];
   lines.push(`Agent Bridge - ${status.generatedAt}`);
   lines.push(`order: ${status.order.join(' → ')}`);
+  for (const mode of ['write', 'read']) {
+    if (status.routing?.[mode]) lines.push(`${mode}: ${status.routing[mode].join(' → ')}`);
+  }
   for (const item of status.adapters) {
     const badge = item.ready ? 'READY' : 'BLOCKED';
     lines.push('');
     lines.push(`${item.order}. ${item.id} (${item.label}) - ${badge}`);
     lines.push(`   version: ${item.version || 'unknown'}${item.plan ? ` - plan: ${item.plan}` : ''}${item.account ? ` - account: ${item.account}` : ''}`);
+    lines.push(`   transport: ${item.transport}`);
     lines.push(`   auth: ${item.auth} - quota: ${item.quota.status}${item.quota.resetAt ? ` (reset ${item.quota.resetAt})` : ''}`);
     lines.push(`   calls: ${item.ledger.calls}, observed cost: ${item.ledger.credits} credits${item.ledger.usd ? ` / $${item.ledger.usd}` : ''}`);
     if (item.cooldown) lines.push(`   cooldown: ${item.cooldown.kind} until ${item.cooldown.until}`);

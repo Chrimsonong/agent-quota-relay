@@ -20,7 +20,7 @@ shebang — the bridge detects that and runs them with `node`.
 
 - Entry: `~\AppData\Roaming\npm\node_modules\@opencode\cli\bin\opencode.exe`
   (the npm `opencode` command is a `.cmd` shim; the bridge resolves the real exe).
-- Write: `opencode.exe run --agent executor --auto --format json --archived --model <p/m#variant> "<prompt>"`
+- Default transport is CLI: `opencode.exe run --agent executor --auto --format json --archived --model <p/m#variant> "<prompt>"`.
 - The bridge skips this adapter for read runs.
 - `--archived` keeps delegated sessions out of the interactive session list;
   the `sessionID` in the JSONL still allows a later `--session` continuation.
@@ -37,6 +37,62 @@ shebang — the bridge detects that and runs them with `node`.
 - Model defaults to the agent's own config; the adapter pins
   `opencodego/glm-5.3#high` to match the `executor` entry. Update the pin in
   `src/config.mjs` (and the run config) if the agent's model changes.
+
+### OpenCode ACP pilot
+
+- Opt in with `adapters.opencode.transport: "acp"`; any other value uses CLI.
+- Entry: `opencode.exe acp`, speaking ACP v1 as newline-delimited JSON-RPC on
+  stdio. The prompt is sent only in `session/prompt`, never in argv.
+- The client initializes with protocol version 1 and no fs/terminal/auth
+  capabilities, creates a fresh session with an absolute `cwd` and
+  `mcpServers: []`, then sets `model`, optional `effort`, and `executor` mode
+  from `session/new.configOptions`.
+- OpenCode 2.4.3 exposes model options as `options[{value}]`, not just the older
+  `values` shape. `provider/model#high` maps to model `provider/model` plus
+  effort `high`; a native `provider/model/high` option is selected directly.
+  Startup model lists can be partial, so the client confirms `currentValue`
+  from `session/set_config_option` and retries only startup `model not found`
+  errors before sending the prompt.
+- Permission requests use structured `toolCall.locations` and `rawInput` only.
+  Workspace-local read/edit and terminal requests with one concrete workspace
+  `cwd`/`workdir` may select `allow_once`; edits require write mode. Outside,
+  UNC, foreign-drive, expanded, wildcard, unknown-tool, wrong-session and
+  ambiguous-directory requests fail closed. `allow_always` is never selected.
+  This is permission-request policy, not an OS sandbox.
+- Smoke runs set `allowPermissions: false`; the first permission request is
+  rejected and the probe fails.
+- Success requires `stopReason: "end_turn"`, exit code 0, no protocol error,
+  and the existing independent verification/evidence checks. ACP attempts carry
+  `meta.transport: "acp"`; rollback is `transport: "cli"` plus a new host session.
+
+## Registered ACP agents
+
+- User definitions live in `%USERPROFILE%\.agent-bridge\registry.json`.
+- `transport: "acp"` launches the configured command, initializes ACP v1, creates
+  a private session with an absolute `cwd` and `mcpServers: []`, selects the model
+  and sends one `session/prompt`.
+- `acp.modelOptionId` defaults to `model`; `effortOptionId` and `mode` are
+  optional. OpenCode's model/effort/executor mapping is only its built-in profile.
+- Permission requests use structured `toolCall.locations` and `rawInput` only.
+  Workspace-local read/edit and terminal requests with one concrete workspace
+  `cwd`/`workdir` may select `allow_once`; edits require write mode. Outside,
+  UNC, foreign-drive, expanded, wildcard, unknown-tool, wrong-session and
+  ambiguous-directory requests fail closed. `allow_always` is never selected.
+  This is permission-request policy, not an OS sandbox.
+- Smoke runs disable all permission requests; the first request fails the probe.
+- Success requires `stopReason: "end_turn"`, exit code 0, no protocol error and
+  the existing independent verification/evidence checks.
+
+## Registered CLI agents
+
+- `transport: "cli"` uses the configured argv with `shell: false`.
+- `stdin: "prompt"` sends the task on stdin; otherwise `{{prompt}}` may be used
+  in `cli.args`. Other templates are `{{model}}`, `{{cwd}}`, `{{mode}}` and
+  `{{usageFile}}`.
+- New CLIs must emit `bridge-result-v1`:
+  `{"type":"result","ok":true,"text":"...","sessionId":null,"usage":{},"cost":{},"error":null,"meta":{}}`.
+- Existing CLIs keep their built-in parsers. CLI permissions are agent-managed;
+  the bridge does not sandbox arbitrary terminal commands.
 
 ## Qoder CN
 

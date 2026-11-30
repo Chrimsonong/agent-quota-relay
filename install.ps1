@@ -60,6 +60,66 @@ $version = [regex]::Escape($expectedVersion)
 $installed = $installedPlugins | Select-String -Pattern "^\s*$pluginId\s+installed,\s+enabled\s+$version(?:\s|$)"
 if (-not $installed) { throw "Codex did not report $pluginName $expectedVersion as installed and enabled." }
 $installed | Out-Host
+
+$state = Join-Path $env:USERPROFILE '.codex\agent-bridge'
+$server = Join-Path $env:USERPROFILE ".codex\plugins\cache\$marketplaceName\$pluginName\$expectedVersion\server\mcp-server.mjs"
+$copilotCache = Join-Path $env:USERPROFILE '.copilot-cache'
+$codexConfig = Join-Path $env:USERPROFILE '.codex\config.toml'
+if (-not (Test-Path -LiteralPath $server)) { throw "Installed Codex MCP server not found: $server" }
+
+function Test-EnvValue([string]$Text, [string]$Name, [string]$Value) {
+  $name = [regex]::Escape($Name)
+  $value = [regex]::Escape($Value)
+  return ($Text -match "(?m)^\s*$name\s*=\s*'$value'\s*$") -or
+    ($Text -match "(?m)^\s*$name\s*=\s*`"$value`"\s*$")
+}
+
+$registration = & codex mcp get agent-bridge 2>&1
+$getExit = $LASTEXITCODE
+$details = ($registration -join "`n")
+$configText = if (Test-Path -LiteralPath $codexConfig) { Get-Content -LiteralPath $codexConfig -Raw -Encoding UTF8 } else { '' }
+$matchesExpected = $getExit -eq 0 -and
+  $details.Contains($server) -and
+  (Test-EnvValue $configText 'AGENT_BRIDGE_HOST' 'codex') -and
+  (Test-EnvValue $configText 'AGENT_BRIDGE_HOME' $state) -and
+  (Test-EnvValue $configText 'COPILOT_CACHE_HOME' $copilotCache)
+
+$backup = $null
+if (-not $matchesExpected) {
+  if (Test-Path -LiteralPath $codexConfig) {
+    $backup = "$codexConfig.agent-bridge-$(Get-Date -Format 'yyyyMMdd-HHmmss').bak"
+    Copy-Item -LiteralPath $codexConfig -Destination $backup -Force
+    Write-Host "Backed up Codex config: $backup"
+  }
+  try {
+    if ($getExit -eq 0) {
+      & codex mcp remove agent-bridge | Out-Host
+      Assert-LastExitCode 'codex mcp remove'
+    }
+    & codex mcp add agent-bridge --env "AGENT_BRIDGE_HOST=codex" --env "AGENT_BRIDGE_HOME=$state" --env "COPILOT_CACHE_HOME=$copilotCache" -- node $server | Out-Host
+    Assert-LastExitCode 'codex mcp add'
+  } catch {
+    if ($backup -and (Test-Path -LiteralPath $backup)) {
+      Copy-Item -LiteralPath $backup -Destination $codexConfig -Force
+      Write-Host "Restored Codex config from: $backup" -ForegroundColor Yellow
+    }
+    throw
+  }
+}
+
+$verified = (& codex mcp get agent-bridge) -join "`n"
+Assert-LastExitCode 'codex mcp get'
+$verifiedConfig = if (Test-Path -LiteralPath $codexConfig) { Get-Content -LiteralPath $codexConfig -Raw -Encoding UTF8 } else { '' }
+if (-not $verified.Contains($server) -or
+    -not (Test-EnvValue $verifiedConfig 'AGENT_BRIDGE_HOST' 'codex') -or
+    -not (Test-EnvValue $verifiedConfig 'AGENT_BRIDGE_HOME' $state) -or
+    -not (Test-EnvValue $verifiedConfig 'COPILOT_CACHE_HOME' $copilotCache)) {
+  if ($backup -and (Test-Path -LiteralPath $backup)) {
+    Copy-Item -LiteralPath $backup -Destination $codexConfig -Force
+    Write-Host "Restored Codex config from: $backup" -ForegroundColor Yellow
+  }
+  throw 'Codex MCP registration verification failed.'
+}
 & codex mcp list | Select-String -Pattern 'agent-bridge' | Out-Host
 Assert-LastExitCode 'codex mcp list'
 

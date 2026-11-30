@@ -1,7 +1,7 @@
 {
   "name": "codex-agent-bridge-local",
   "interface": {
-    "displayName": "Agent Bridge (local)"
+    "displayName": "Agent Quota Relay (local)"
   },
   "plugins": [
     {

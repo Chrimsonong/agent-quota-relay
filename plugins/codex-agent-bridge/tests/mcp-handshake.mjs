@@ -4,6 +4,7 @@
  * Sends initialize, tools/list and one tools/call, then asserts the shape.
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,6 +15,26 @@ const server = process.env.MCP_SERVER
   : path.join(root, 'server', 'mcp-server.mjs');
 const serverRoot = path.dirname(path.dirname(server));
 const home = path.join(process.env.TEMP || root, `ab-mcp-test-${Date.now()}`);
+const customRegistry = process.env.BRIDGE_MCP_REGISTRY || null;
+const expectedAgents = customRegistry ? 6 : 5;
+if (customRegistry) {
+  fs.mkdirSync(path.dirname(customRegistry), { recursive: true });
+  fs.writeFileSync(customRegistry, JSON.stringify({
+    version: 1,
+    enabled: true,
+    agents: {
+      'mcp-custom': {
+        id: 'mcp-custom', label: 'MCP Custom', transport: 'cli', enabled: false,
+        command: [process.execPath, '-e', 'console.log("9.9.9")'],
+        stdin: 'prompt',
+        models: { smoke: ['model-a'] },
+        capabilities: { read: true, write: true },
+        cli: { args: [], output: { profile: 'bridge-result-v1' } },
+      },
+    },
+    controllers: {},
+  }, null, 2));
+}
 
 const child = spawn(process.execPath, [server], {
   cwd: serverRoot,
@@ -87,35 +108,44 @@ try {
   const list = await request('tools/list', {});
   const tools = list.result?.tools || [];
   const names = tools.map((tool) => tool.name);
-  for (const required of ['bridge_status', 'bridge_run', 'bridge_wait', 'bridge_report', 'bridge_config', 'bridge_copilot_quota']) {
+  for (const required of ['bridge_status', 'bridge_agents', 'bridge_run', 'bridge_wait', 'bridge_report', 'bridge_config']) {
     assert(names.includes(required), `tools/list missing ${required}`);
   }
+  assert(!names.includes('bridge_quota'), 'removed balance tool must not be exposed');
+  assert(!names.includes('bridge_copilot_quota'), 'removed Copilot balance tool must not be exposed');
   for (const tool of tools) {
     assert(tool.inputSchema?.type === 'object', `${tool.name} has no object inputSchema`);
     assert(typeof tool.description === 'string' && tool.description.length > 10, `${tool.name} has no description`);
   }
+
+  const agents = await request('tools/call', { name: 'bridge_agents', arguments: {} });
+  const agentsValue = JSON.parse(agents.result?.content?.[0]?.text || 'null');
+  assert(Array.isArray(agentsValue?.agents), 'bridge_agents did not return an agent list');
+  assert(agentsValue.agents.every((item) => typeof item.id === 'string' && typeof item.transport === 'string'), 'agent entries need id and transport');
+  if (customRegistry) assert(agentsValue.agents.some((item) => item.id === 'mcp-custom'), 'bridge_agents omitted the registered custom agent');
 
   const status = await request('tools/call', { name: 'bridge_status', arguments: {} });
   const text = status.result?.content?.[0]?.text || '';
   let parsed;
   try { parsed = JSON.parse(text); } catch { parsed = null; }
   assert(parsed, 'bridge_status did not return JSON text');
-  assert(Array.isArray(parsed.adapters) && parsed.adapters.length === 5, 'bridge_status should report five adapters');
+  assert(Array.isArray(parsed.adapters) && parsed.adapters.length === expectedAgents, `bridge_status should report ${expectedAgents} agents`);
   assert(parsed.adapters.every((item) => typeof item.ready === 'boolean'), 'adapter entries need ready');
   assert(parsed.summary && Array.isArray(parsed.summary.ready), 'bridge_status needs a summary');
 
   const config = await request('tools/call', { name: 'bridge_config', arguments: { action: 'get' } });
   const configText = config.result?.content?.[0]?.text || '';
   assert(configText.includes('"order"'), 'bridge_config did not return the config');
+  const configValue = JSON.parse(configText);
+  assert(configValue.quota === undefined, 'bridge_config must not return removed balance settings');
+  assert(!configText.includes('opencodeApiKey'), 'bridge_config must not return the removed OpenCode key field');
 
   const unknown = await request('tools/call', { name: 'bridge_report', arguments: { run_id: 'run-does-not-exist' } });
   assert(unknown.result?.isError === true, 'missing run should be an error result');
 
-  const missingQuotaLogin = await request('tools/call', { name: 'bridge_copilot_quota', arguments: {} });
-  assert(missingQuotaLogin.result?.isError === true, 'quota check without explicit login should be an error');
-  const quota = await request('tools/call', { name: 'bridge_copilot_quota', arguments: { login: 'quota-test' } });
-  const snapshot = JSON.parse(quota.result?.content?.[0]?.text || '{}');
-  assert(snapshot.status === 'unknown' && snapshot.reason === 'sdk-missing', 'missing SDK should return unknown quota');
+  const traversal = await request('tools/call', { name: 'bridge_report', arguments: { run_id: '../../..' } });
+  assert(traversal.result?.isError === true, 'path traversal run_id must be rejected');
+  assert((traversal.result?.content?.[0]?.text || '').includes('Invalid run_id'), 'path traversal should return invalid run_id');
 
   console.log('MCP handshake OK');
   console.log(`tools: ${names.join(', ')}`);

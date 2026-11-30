@@ -247,6 +247,16 @@ test.after(() => {
   }
 });
 
+test('invalid run ids are rejected before any filesystem path is used', async () => {
+  resetHome();
+  const cwd = workspace();
+  const run = await runTask({ id: '../escape', task: 'review', cwd, mode: 'read', adapter: 'opencode' });
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error.kind, 'input');
+  assert.match(run.error.message, /Invalid run id/);
+  assert.equal(fs.existsSync(path.join(TEST_HOME, 'escape')), false);
+});
+
 test('read mode skips opencode before probing even for an explicit adapter or force', async () => {
   resetHome();
   writeConfig(baseAdapters({

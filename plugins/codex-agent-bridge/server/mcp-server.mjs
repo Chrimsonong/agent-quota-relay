@@ -4,29 +4,26 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ADAPTER_IDS,
   BRIDGE_HOME,
   BRIDGE_HOST,
-  CONFIG_PATH,
   RUNS_DIR,
+  agentIds,
   bridgePaths,
   loadConfig,
   normalizeOrder,
   saveModels,
+  saveOrder,
 } from '../src/config.mjs';
 import { probeAll, runLiveProbe } from '../src/probe.mjs';
-import { COPILOT_LOGIN_PATTERN, isCopilotLogin, queryCopilotQuota } from '../src/copilot-quota-client.mjs';
-import { formatRun, isTerminal, readRun } from '../src/runner.mjs';
+import { formatRun, isTerminal, isValidRunId, readRun } from '../src/runner.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
   acquireFileLock,
   newId,
   nowIso,
-  readJsonSync,
   sleep,
   truncate,
   writeJson,
-  writeJsonSync,
 } from '../src/util.mjs';
 import { RUN_LOCK } from '../src/config.mjs';
 import { workspaceStateConflict } from '../src/workspace-lock.mjs';
@@ -34,38 +31,28 @@ import { normalizeStage } from '../src/stage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, '..', 'bin', 'agent-bridge.mjs');
-const VERSION = '0.1.6';
+const VERSION = '0.4.0';
+const AGENT_ID = { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$', description: 'Registered agent id. Call bridge_agents to list available ids.' };
+const RUN_ID = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$', description: 'Run id returned by bridge_run.' };
 
 const TOOLS = [
   {
     name: 'bridge_status',
-    description: 'Probe the configured agent CLIs: installation, authentication, quota/cooldown state, observed cost and call order. Static by default; live=true sends one tiny real request per adapter (costs a small amount of quota).',
+    description: 'Probe the configured agent CLIs: installation, authentication, availability/cooldown state, observed cost and call order. Static by default; live=true sends one tiny real request per adapter (costs a small amount of quota).',
     inputSchema: {
       type: 'object',
       properties: {
         live: { type: 'boolean', description: 'Send one tiny request to verify callability and measure latency/cost.' },
-        adapter: { type: 'string', enum: ADAPTER_IDS, description: 'Limit a live probe to one adapter.' },
+        adapter: { ...AGENT_ID, description: 'Limit a live probe to one registered agent.' },
         refresh: { type: 'boolean', description: 'Ignore the static probe cache.' },
-        order: { type: 'array', items: { type: 'string', enum: ADAPTER_IDS }, description: 'Override the displayed order.' },
-      },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'bridge_copilot_quota',
-    description: 'Query the named GitHub account’s Copilot entitlement via the optional Copilot SDK. No model session is started. Ask the user for the exact GitHub login if it is unknown.',
-    inputSchema: {
-      type: 'object',
-      required: ['login'],
-      properties: {
-        login: { type: 'string', pattern: COPILOT_LOGIN_PATTERN, description: 'Expected GitHub login, checked against the current local sign-in.' },
+        order: { type: 'array', items: AGENT_ID, description: 'Override the displayed order.' },
       },
       additionalProperties: false,
     },
   },
   {
     name: 'bridge_run',
-    description: 'Delegate a scoped coding or read-only review task to the first usable agent CLI in priority order. Runs detached; returns a run_id immediately if the task is still in progress. Always pass verify commands for write tasks.',
+    description: 'Delegate a scoped coding or read-only review task to the first usable agent CLI. Read bridge_status preferences before planning eligible staged work. Runs detached; always pass verify commands for write tasks.',
     inputSchema: {
       type: 'object',
       required: ['task', 'cwd'],
@@ -74,8 +61,8 @@ const TOOLS = [
         cwd: { type: 'string', description: 'Absolute workspace directory for the delegated CLI.' },
         mode: { type: 'string', enum: ['write', 'read'], description: 'write (default) or read-only review.' },
         verify: { type: 'array', items: { type: 'string' }, description: 'Commands the bridge reruns itself; all must exit 0 for success.' },
-        order: { type: 'array', items: { type: 'string', enum: ADAPTER_IDS }, description: 'Override adapter order for this run.' },
-        adapter: { type: 'string', enum: ADAPTER_IDS, description: 'Use only this adapter.' },
+        order: { type: 'array', items: AGENT_ID, description: 'Override agent order for this run.' },
+        adapter: { ...AGENT_ID, description: 'Use only this registered agent.' },
         stage: {
           type: 'object',
           description: 'Opt into a controller-planned write stage. Requires a clean checkout of the accepted baseline.',
@@ -103,7 +90,7 @@ const TOOLS = [
       type: 'object',
       required: ['run_id'],
       properties: {
-        run_id: { type: 'string' },
+        run_id: RUN_ID,
         wait_seconds: { type: 'number', description: 'Maximum wait (default 30, max 90).' },
       },
       additionalProperties: false,
@@ -114,7 +101,18 @@ const TOOLS = [
     description: 'Read the full evidence bundle for a run: attempts, verification output, changed files, cost, logs and final report.',
     inputSchema: {
       type: 'object',
-      properties: { run_id: { type: 'string', description: 'Defaults to the latest run.' } },
+      properties: { run_id: { ...RUN_ID, description: 'Defaults to the latest run.' } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'bridge_agents',
+    description: 'Read-only discovery of registered execution agents, their transport, capabilities, permissions and configured models. Agent registration is local-only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        adapter: { ...AGENT_ID, description: 'Optional agent id; omit to list all registered agents.' },
+      },
       additionalProperties: false,
     },
   },
@@ -125,9 +123,9 @@ const TOOLS = [
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['get', 'set_order', 'set_models'], description: 'Default get.' },
-        order: { type: 'array', items: { type: 'string', enum: ADAPTER_IDS } },
-        adapter: { type: 'string', enum: ADAPTER_IDS },
-        mode: { type: 'string', enum: ['read', 'write'] },
+        order: { type: 'array', items: AGENT_ID },
+        adapter: AGENT_ID,
+        mode: { type: 'string', enum: ['read', 'write'], description: 'Required for set_models. Optional for set_order; omitted updates both modes.' },
         models: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 20 },
       },
       additionalProperties: false,
@@ -192,6 +190,7 @@ async function waitForRun(id, seconds) {
 }
 
 async function startRun(args) {
+  const config = loadConfig();
   const id = newId('run');
   const cwd = path.resolve(String(args.cwd));
   if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
@@ -209,13 +208,17 @@ async function startRun(args) {
   } catch (error) {
     return textResult(error.message, true);
   }
+  if (args.adapter && !agentIds(config).includes(args.adapter)) return textResult(`Unknown agent: ${args.adapter}`, true);
+  if (Array.isArray(args.order) && args.order.some((agent) => !agentIds(config).includes(agent))) {
+    return textResult('Run order contains an unknown agent.', true);
+  }
   const request = {
     id,
     task,
     cwd,
     mode: args.mode === 'read' ? 'read' : 'write',
     verify: Array.isArray(args.verify) ? args.verify.map(String) : [],
-    order: stage ? args.order : (Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order) : undefined),
+    order: stage ? args.order : (Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order, config) : undefined),
     adapter: args.adapter || undefined,
     model: args.model || undefined,
     timeoutSec: args.timeout_sec,
@@ -292,9 +295,9 @@ async function statusTool(args) {
     }
   }
   try {
-    const order = Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order) : config.order;
+    const order = Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order, config) : config.order;
     if (live && args.adapter) {
-      if (!ADAPTER_IDS.includes(args.adapter)) return textResult(`Unknown adapter: ${args.adapter}`, true);
+      if (!agentIds(config).includes(args.adapter)) return textResult(`Unknown agent: ${args.adapter}`, true);
       const configWithOne = { ...config, order: [args.adapter] };
       const status = await probeAll({ config: configWithOne, order: [args.adapter], live: true, refresh: !!args.refresh });
       status.bridgeHome = BRIDGE_HOME;
@@ -311,12 +314,35 @@ async function statusTool(args) {
 async function reportTool(args) {
   const id = args.run_id || latestRunId();
   if (!id) return textResult('No runs yet.', true);
+  if (!isValidRunId(id)) return textResult('Invalid run_id.', true);
   const run = await readRun(id);
   if (!run) return textResult(`Run not found: ${id}`, true);
   return textResult({ ...summarizeRun(run), full: run, report: runText(run) });
 }
 
-function configTool(args) {
+async function agentsTool(args) {
+  const config = loadConfig();
+  const ids = agentIds(config);
+  if (args.adapter && !ids.includes(args.adapter)) return textResult(`Unknown agent: ${args.adapter}`, true);
+  const selected = args.adapter ? [args.adapter] : ids;
+  const agents = selected.map((id) => {
+    const cfg = config.adapters[id];
+    return {
+      id,
+      label: cfg.label || id,
+      enabled: cfg.enabled !== false,
+      transport: cfg.transport === 'acp' ? 'acp' : 'cli',
+      capabilities: cfg.capabilities || { read: true, write: true },
+      permissions: cfg.permissions || 'agent-managed',
+      models: cfg.models || {},
+      source: cfg.source || 'builtin',
+      hostId: cfg.hostId || null,
+    };
+  });
+  return textResult({ host: BRIDGE_HOST, registry: config.registry, agents });
+}
+
+async function configTool(args) {
   const action = args.action || 'get';
   if (action === 'get') return textResult({ ...loadConfig(), host: BRIDGE_HOST, bridgeHome: BRIDGE_HOME });
   if (action === 'set_models') {
@@ -328,12 +354,12 @@ function configTool(args) {
     }
   }
   if (action === 'set_order') {
-    const order = normalizeOrder(args.order || []);
-    const raw = readJsonSync(CONFIG_PATH, {}) || {};
-    raw.order = order;
-    raw.routing = { ...(raw.routing || {}), write: order, read: order };
-    writeJsonSync(CONFIG_PATH, raw);
-    return textResult({ ok: true, order });
+    try {
+      const order = saveOrder(args.order || [], args.mode);
+      return textResult({ ok: true, order, ...(args.mode ? { mode: args.mode } : {}) });
+    } catch (error) {
+      return textResult(error.message, true);
+    }
   }
   return textResult(`Unknown action: ${action}`, true);
 }
@@ -342,19 +368,19 @@ async function callTool(name, args) {
   switch (name) {
     case 'bridge_status':
       return statusTool(args || {});
-    case 'bridge_copilot_quota':
-      if (!isCopilotLogin(args?.login)) return textResult('A valid GitHub login is required.', true);
-      return textResult(await queryCopilotQuota(args.login));
     case 'bridge_run':
       return startRun(args || {});
     case 'bridge_wait': {
       if (!args?.run_id) return textResult('run_id is required', true);
+      if (!isValidRunId(args.run_id)) return textResult('Invalid run_id.', true);
       const run = await waitForRun(args.run_id, args.wait_seconds ?? 30);
       if (!run) return textResult(`Run not found: ${args.run_id}`, true);
       return textResult({ ...summarizeRun(run), report: runText(run) }, isTerminal(run) && run.status === 'failed');
     }
     case 'bridge_report':
       return reportTool(args || {});
+    case 'bridge_agents':
+      return agentsTool(args || {});
     case 'bridge_config':
       return configTool(args || {});
     default:
@@ -383,8 +409,8 @@ async function handleMessage(message) {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: 'agent-bridge', version: VERSION },
           instructions: [
-            'Agent Bridge delegates scoped coding and verification to local agent CLIs.',
-            'Call bridge_status before delegating; call bridge_run with explicit verify commands for write tasks.',
+            'Agent Bridge delegates scoped coding and verification to registered local agents.',
+            'Call bridge_agents or bridge_status before delegating; call bridge_run with explicit verify commands for write tasks.',
             'Never accept a delegated CLI self-report: read bridge_report, inspect changed files, and rerun important validation yourself.',
           ].join(' '),
         },
