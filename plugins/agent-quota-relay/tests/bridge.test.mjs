@@ -40,6 +40,18 @@ function withFakeCopilotHome(run) {
   }
 }
 
+function fakeAdapterConfig(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-adapter-bins-'));
+  const adapters = {};
+  for (const [id, cfg] of Object.entries(DEFAULT_CONFIG.adapters)) {
+    const bin = path.join(dir, `${id}.exe`);
+    fs.writeFileSync(bin, '');
+    adapters[id] = { ...cfg, bin };
+  }
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return { ...DEFAULT_CONFIG, adapters };
+}
+
 function writeEvents(file, entries) {
   fs.writeFileSync(file, entries.map((entry) => JSON.stringify(entry)).join('\n'));
 }
@@ -122,9 +134,10 @@ test('adapter resolution never returns a shell wrapper', () => {
   }
 });
 
-test('opencode write mode runs the executor agent with --auto', () => {
+test('opencode write mode runs the executor agent with --auto', (t) => {
+  const config = fakeAdapterConfig(t);
   const invocation = buildInvocation('opencode', {
-    config: DEFAULT_CONFIG,
+    config,
     mode: 'write',
     model: 'opencodego/glm-5.3#high',
     cwd: process.cwd(),
@@ -139,9 +152,10 @@ test('opencode write mode runs the executor agent with --auto', () => {
   assert.ok(modelIndex < invocation.args.length - 1, 'model value must precede the prompt');
 });
 
-test('opencode read mode omits --auto', () => {
+test('opencode read mode omits --auto', (t) => {
+  const config = fakeAdapterConfig(t);
   const invocation = buildInvocation('opencode', {
-    config: DEFAULT_CONFIG,
+    config,
     mode: 'read',
     model: 'opencodego/glm-5.3#high',
     cwd: process.cwd(),
@@ -189,9 +203,10 @@ test('opencode parser treats an error event as failure', async () => {
   assert.match(result.error.message, /Model unavailable/);
 });
 
-test('copilot invocation keeps variadic flags before the prompt', () => {
+test('copilot invocation keeps variadic flags before the prompt', (t) => {
+  const config = fakeAdapterConfig(t);
   const invocation = buildInvocation('copilot', {
-    config: DEFAULT_CONFIG,
+    config,
     mode: 'write',
     model: 'auto',
     cwd: process.cwd(),
@@ -208,9 +223,10 @@ test('copilot invocation keeps variadic flags before the prompt', () => {
   }
 });
 
-test('trae invocation adds skip-git-repo-check and stdin marker', () => {
+test('trae invocation adds skip-git-repo-check and stdin marker', (t) => {
+  const config = fakeAdapterConfig(t);
   const invocation = buildInvocation('trae', {
-    config: DEFAULT_CONFIG,
+    config,
     mode: 'write',
     model: 'glm-5.3-flash',
     cwd: process.cwd(),
@@ -222,9 +238,10 @@ test('trae invocation adds skip-git-repo-check and stdin marker', () => {
   assert.ok(invocation.args.includes('--permission-mode'));
 });
 
-test('trae read mode never passes the unsupported default permission mode', () => {
+test('trae read mode never passes the unsupported default permission mode', (t) => {
+  const config = fakeAdapterConfig(t);
   const invocation = buildInvocation('trae', {
-    config: DEFAULT_CONFIG,
+    config,
     mode: 'read',
     model: 'glm-5.3-flash',
     cwd: process.cwd(),
@@ -237,9 +254,10 @@ test('trae read mode never passes the unsupported default permission mode', () =
   if (modeIndex !== -1) assert.notEqual(invocation.args[modeIndex + 1], 'default');
 });
 
-test('qoder read mode stays read-only', () => {
+test('qoder read mode stays read-only', (t) => {
+  const config = fakeAdapterConfig(t);
   const invocation = buildInvocation('qoder', {
-    config: DEFAULT_CONFIG,
+    config,
     mode: 'read',
     model: 'Fast',
     cwd: process.cwd(),
@@ -250,14 +268,15 @@ test('qoder read mode stays read-only', () => {
   assert.equal(invocation.args[modeIndex + 1], 'default');
 });
 
-test('codebuddy read mode omits -y', () => {
+test('codebuddy read mode omits -y', (t) => {
+  const config = fakeAdapterConfig(t);
   const read = buildInvocation('codebuddy', {
-    config: DEFAULT_CONFIG, mode: 'read', model: 'glm-5.3-flash', cwd: process.cwd(), prompt: 'review',
+    config, mode: 'read', model: 'glm-5.3-flash', cwd: process.cwd(), prompt: 'review',
   });
   const write = buildInvocation('codebuddy', {
-    config: DEFAULT_CONFIG, mode: 'write', model: 'glm-5.3-flash', cwd: process.cwd(), prompt: 'fix',
+    config, mode: 'write', model: 'glm-5.3-flash', cwd: process.cwd(), prompt: 'fix',
   });
-  if (!read.args) return; // codebuddy not installed
+  assert.ok(read.args, read.error?.message);
   assert.ok(!read.args.includes('-y'));
   assert.ok(write.args.includes('-y'));
 });
