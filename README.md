@@ -1,11 +1,23 @@
 # Agent Quota Relay
 
-让一个 AI 带着几个编程助手一起做项目，用上各家已有的额度，并把每一步的改动和测试结果交回同一个对话。Agent Bridge 是项目内部的派活与验收引擎；命令、MCP Server 和配置键保留 `agent-bridge` 名称以兼容现有安装。账户余额建议使用 Pane 等成熟工具查看；本项目专注于派活、验收和官方领取提醒。
+Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI 通过 MCP 把范围明确、可验证的任务交给执行 Agent；桥接器按优先级选择可用 Agent，支持 **ACP** 与 **CLI** 两种连接方式，独立重跑验收命令，并保留改动证据、用量和失败现场。
+
+它不是模型服务，也不显示账户余额；不会自动签到或绕过平台限制。需要查看余额时，建议使用 Pane 等成熟工具。仓库名为 `agent-quota-relay`，内部引擎、CLI 命令和 MCP 名称保留 `agent-bridge`，以兼容现有安装。
+
+## 当前进度（0.4.0）
+
+- 内置 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot CLI、TRAE CLI 五个执行 Agent。
+- OpenCode 支持原有 CLI 路径与可选 ACP v1 通道；自定义 Agent 也统一通过 ACP/CLI 接入。
+- 用户级注册表支持添加自定义 ACP Agent、CLI Agent 和 MCP 主控，各主控共享定义、隔离运行状态。
+- 本机网页控制台可管理 Agent/主控、调用顺序、模型、试跑、运行证据、官方领取入口和每日提醒。
+- 写任务必须通过桥接器独立验收；执行 Agent 启动后失败会停止自动回退，保留现场供主控检查。
+- 面向 Windows 本机使用，无新增运行时依赖。
 
 ## 适合谁
 
-- **你用的主力模型贵，或者套餐额度容易用完。** 可以让它负责理解需求、拆任务、定验收和审查改动，把补测试、按明确规则修改多处代码等工作交给更省额度的助手。这类工作写得清楚、测得出来时，可以用同一套测试判断结果是否达标。执行端既可以用账号里的免费额度，也可以用你已有的高额度套餐，例如能调用 DeepSeek Flash 的 OpenCode Go。[OpenCode Go 官方说明](https://opencode.ai/docs/console/go/)
+- **你用的主力模型贵，或者套餐额度容易用完。** 可以让它负责理解需求、拆任务、定验收和审查改动，把补测试、按明确规则修改多处代码等工作交给更省额度的助手。这类任务写得清楚、测得出来时，可以用同一套测试判断结果是否达标。执行端既可以用账号里的免费额度，也可以用你已有的高额度套餐，例如能调用 DeepSeek Flash 的 OpenCode Go。[OpenCode Go 官方说明](https://opencode.ai/docs/console/go/)
 - **你没有付费订阅，也没充值 API，平时靠各家的免费额度做项目。** 可以让一个主控 AI 把较大的任务拆开，分批交给有额度的助手。比如第一家做完一个小功能，第二家从已经验收的版本继续补测试。中间需要换助手时，主控会整理进展和做过的检查，省去手动复制聊天记录。只要有合适的免费执行端、各阶段的额度也够，较大的任务也可以这样接力完成。
+- **你有自己的本地 Agent 或主控。** 可以通过注册表加入支持 ACP v1 的 Agent，或输出标准结果的 CLI Agent；支持 stdio MCP 的主控也可以接入同一个桥接器。
 
 免费额度和套餐权益取决于你的账号、地区、模型和服务规则。桥接器使用各家原有的额度，选择执行端时按各自的平台口径判断。
 
@@ -13,30 +25,30 @@
 
 假设你要给项目增加导出按钮，还要补上测试。平时换一家 AI，你得重新说明要做什么、代码在哪、上一家改到哪一步。这次你可以在同一个对话里交代需求，由主控 AI 安排和检查后续工作。
 
-1. **先看谁能接。** 主控把任务和检查方法交给桥接器。桥接器按指定顺序检查哪些助手装好了、有没有登录问题、限流或近期额度耗尽记录。它不展示账户余额；需要看余额时请使用 Pane 等成熟工具。
-2. **让一个助手动手。** 桥接器把完整的任务说明交给选中的助手，比如「只补导出按钮的测试，跑这条测试命令」。你可以一直留在原来的对话。
-3. **看实际结果再继续。** 桥接器自己重跑指定的测试，把改了什么、测试是否通过、工具回报了多少用量带回主控。执行到一半失败时会保留现场。主控先检查已做的改动和已发生的操作，再决定是否从上一个已验收的版本交给另一家接力。
+1. **先看谁能接。** 主控用 `bridge_agents` 查看已注册 Agent 的能力与连接方式，再用 `bridge_status` 检查安装、登录、冷却和近期耗尽记录。它不展示账户余额。
+2. **让一个 Agent 动手。** 桥接器把完整任务说明通过 ACP 或 CLI 交给选中的 Agent，例如「只补导出按钮的测试，跑这条验收命令」。你可以一直留在原来的对话。
+3. **看实际结果再继续。** 桥接器自己重跑指定测试，把改了什么、测试是否通过、Agent 回报的用量带回主控。执行到一半失败时保留现场；主控先检查已做的改动和外部操作，再决定是否从上一个已验收版本交给另一家接力。
 
-**主控 AI** 是你正在对话、负责安排和检查工作的助手。**执行助手（Agent CLI）** 是能在 Windows 终端里运行、可以查看项目文件或动手改代码的编程助手。**MCP** 是主控调用桥接器的接口。你可以把下一段提示词交给主控，让它先帮你检查怎么接上。
+**主控 AI** 是负责安排、审查和最终决策的助手。**执行 Agent** 是提供 ACP Server 或命令行的编程助手。**MCP** 是主控调用桥接器的接口；**ACP** 是主控与 Agent 之间的标准连接协议；**CLI** 是不支持 ACP 时的兼容通道。
 
 ## 让 AI 帮你安装并试用
 
 把下面整段复制给能操作你电脑终端、支持接入 MCP 的编程助手。把最后一行换成你想做的事，或先保留只检查安装的示例。
 
 ```text
-请在这台 Windows 电脑上帮我安装并试用 Agent Bridge。
+请在这台 Windows 电脑上帮我安装并试用 Agent Quota Relay。
 
 1. 先找本机已有的项目源码。如果没有，从 https://github.com/yanghongt/agent-quota-relay 下载到一个新目录，并读该版本的 README。若仓库需要访问权限，告诉我你卡在哪一步。
-2. 检查 Node.js、当前主控以及本机已安装的执行助手。按 README 中对应当前主控的步骤安装 MCP，保留已有设置。遇到需要我登录、授权或重开对话的步骤时，告诉我在哪操作。
-3. 在主控会话里调用 bridge_status（live=false），告诉我哪些助手可尝试使用、哪些需要处理。检查安装时不要发付费或消耗额度的试探请求。账户余额请建议我使用 Pane 等成熟工具查看。
+2. 检查 Node.js、当前主控以及本机已安装的执行 Agent。按 README 中对应当前主控的步骤安装 MCP，保留已有设置。遇到需要我登录、授权或重开对话的步骤时，告诉我在哪操作。
+3. 在主控会话里调用 bridge_agents 和 bridge_status（live=false），告诉我哪些 Agent 可尝试使用、哪些需要处理。检查安装时不要发付费或消耗额度的试探请求。账户余额请建议我使用 Pane 等成熟工具查看。
 4. 我提出实际任务后，先明确可改范围和检查方法，再优先用我已有的免费额度或指定套餐。写任务用 bridge_run 并传入 verify，拿到运行编号就等到结束，再读 bridge_report。中途失败先检查现场；可拆分的大任务按 README 的分阶段方式交接。
 
-我的任务：先帮我装好，并确认哪些执行助手可用。
+我的任务：先帮我装好，并确认哪些执行 Agent 可用。
 ```
 
 ## 安装
 
-需要 **Windows、Node.js 20+、一个能接入 MCP 的主控和至少一个已安装的执行助手**。在 GitHub 仓库点 **Code → Download ZIP**，解压后在项目目录打开 PowerShell。平时使用 Git 的读者也可以直接克隆。执行助手按自己平台的流程登录，再按你平时用来对话的主控选择下面的一项。
+需要 **Windows、Node.js 20+、一个能接入 MCP 的主控和至少一个已安装的执行 Agent**。在 GitHub 仓库点 **Code → Download ZIP**，解压后在项目目录打开 PowerShell。平时使用 Git 的读者也可以直接克隆。执行 Agent 按自己平台的流程登录，再按你平时用来对话的主控选择下面的一项。
 
 ### Codex
 
@@ -92,33 +104,34 @@
 
 ### 确认装好了
 
-在主控的新对话中调用 `bridge_status`（`live=false`），确认能读到当前主控和执行助手状态。同名执行端若显示 `current host`，表示桥接器已排除自派活。还可以用 `bridge_config` 的 `get` 查看状态目录。准备好额度后，选一个小任务走完 `bridge_run`、`bridge_wait` 和 `bridge_report`，以最终状态和实际测试结果确认派活链路。
+在主控的新对话中调用 `bridge_agents` 和 `bridge_status`（`live=false`），确认能读到当前主控和执行 Agent 状态。同名执行端若显示 `current host`，表示桥接器已排除自派活。还可以用 `bridge_config` 的 `get` 查看状态目录。准备好额度后，选一个小任务走完 `bridge_run`、`bridge_wait` 和 `bridge_report`，以最终状态和实际测试结果确认派活链路。
 
 ## 快速使用
 
 可以这样对主控说。
 
-- 「先看看哪些执行助手装好了，有没有登录或额度问题」→ 调 `bridge_status`
+- 「先看看哪些执行 Agent 装好了，有没有登录或额度问题」→ 调 `bridge_agents` 和 `bridge_status`
 - 「优先用我已有的免费额度做这个修复，跑项目测试验收」→ 调 `bridge_run`，运行尚未结束时用 `bridge_wait`
 - 「上次派活的证据给我」→ 调 `bridge_report`
 
-### 支持的执行助手
+### 支持的执行 Agent
 
-| 适配器 | 执行助手 | 使用的配置 |
+| 适配器 | 执行 Agent | 使用的配置 |
 |---|---|---|
-| `opencode` | OpenCode CLI / ACP 试点 | 复用本机模型和 `executor` 配置，参与写任务 |
+| `opencode` | OpenCode CLI / ACP（可选） | 复用本机模型和 `executor` 配置，参与写任务 |
 | `qoder` | Qoder CN CLI | 使用本机已登录的 Qoder CN 账号 |
 | `codebuddy` | CodeBuddy CLI | 使用本机账号，允许按任务设置模型 |
 | `copilot` | GitHub Copilot CLI | 复用本机登录和套餐 |
 | `trae` | TRAE CLI | 使用本机已登录的 TRAE 账号 |
+| 自定义 ID | ACP Agent / CLI Agent | 用户级注册表，声明模型、能力与权限边界 |
 
 表中是源码的默认顺序。实际调用以你的配置和任务要求为准。
 
-OpenCode 作为执行助手时，需要本机配置名为 `executor` 的 Agent，并把桥接器中的模型设为该账号可用的型号。可以先用其他已登录的执行助手完成首次验证。[OpenCode Agent 配置说明](https://opencode.ai/docs/agents/)
+OpenCode 作为执行 Agent 时，需要本机配置名为 `executor` 的 Agent，并把桥接器中的模型设为该账号可用的型号。可以先用其他已登录的执行 Agent 完成首次验证。[OpenCode Agent 配置说明](https://opencode.ai/docs/agents/)
 
-### OpenCode ACP 试点
+### OpenCode ACP（可选）
 
-默认仍使用原来的 `opencode run --agent executor` CLI 路径。只有显式把当前主控 `config.json` 中的 `adapters.opencode.transport` 设为 `"acp"` 才启用试点；设为 `"cli"`、删除该字段或填入其他值都会回退 CLI。
+默认仍使用原来的 `opencode run --agent executor` CLI 路径。只有显式把当前主控 `config.json` 中的 `adapters.opencode.transport` 设为 `"acp"` 才启用 ACP；设为 `"cli"`、删除该字段或填入其他值都会回退 CLI。
 
 ```jsonc
 {
@@ -137,7 +150,7 @@ OpenCode 作为执行助手时，需要本机配置名为 `executor` 的 Agent�
 
 ACP 使用 v1 的换行分隔 JSON-RPC stdio，提示词只通过 `session/prompt` 发送，不进入命令行参数。每次派活创建独立会话，不注册 MCP，并按 OpenCode 实际暴露的 `configOptions` 设置 `model`、`effort` 和 `executor` 模式。CLI 的 `provider/model#variant` 在 OpenCode 将型号与档位分开时会映射为 `model=provider/model`、`effort=variant`；ACP 原生暴露 `provider/model/variant` 时则直接选择该型号。OpenCode 启动时的模型列表可能暂时不完整，客户端以 `session/set_config_option` 的返回值和 `currentValue` 确认型号与模式，并仅对启动期 `model not found` 做有限重试；型号、档位或 `executor` 模式最终不可用会在发 prompt 前失败。
 
-权限策略只处理 ACP 的结构化权限请求：工作区内的读取、写任务的编辑，以及带明确工作区 `cwd`/`workdir` 的终端操作可选择 `allow_once`。目录外、UNC、异盘、环境变量展开、通配符、未知工具、错误会话和歧义目录都会拒绝或取消；只读模式拒绝编辑。该策略不是操作系统沙箱，不能限制已经获准执行的终端命令随后访问外部资源。实时烟测禁用一切权限请求，收到任何权限请求即失败。
+权限策略只处理 ACP 的结构化权限请求：工作区内的读取、写任务的编辑，以及带明确工作区 `cwd`/`workdir` 的终端操作可选择 `allow_once`。目录外、UNC、异盘、环境变量展开、通配符、未知工具、错误会话和歧义目录都会拒绝或取消；只读模式拒绝编辑和终端请求。该策略不是操作系统沙箱，不能限制已经获准执行的终端命令随后访问外部资源。实时烟测禁用一切权限请求，收到任何权限请求即失败。
 
 成功必须同时满足 `stopReason: "end_turn"`、进程退出码 0、无协议错误，以及原有独立验收和证据检查。运行记录中的 `meta.transport: "acp"` 可区分 ACP 尝试。遇到 ACP 协议或权限问题，先把 transport 改回 `"cli"`，再重新打开主控会话；不要自动重试已启动但失败的 ACP 任务。
 
@@ -307,7 +320,7 @@ node .\bin\agent-bridge.mjs report
 
 在 Windows 上双击根目录的 `open-console.cmd`。终端会启动本机服务并打开默认浏览器，保持终端运行即可。可在终端按 Ctrl+C 关闭服务。
 
-控制台支持切换已登记主控、分别调整读写任务的调用顺序和模型、试跑单个助手、查阅近期派活和验收摘要，以及打开官方领取入口和设置每日 Windows 提醒。配置保存应用到所选主控的状态目录；提醒与手动确认按当前 Windows 用户保存。共用目录会在页面中标明。
+控制台支持切换已登记主控、管理用户级 Agent/主控注册、分别调整读写任务的调用顺序和模型、试跑单个助手、查阅近期派活和验收摘要，以及打开官方领取入口和设置每日 Windows 提醒。配置保存应用到所选主控的状态目录；注册表定义按当前 Windows 用户共享；提醒与手动确认也按当前用户保存。共用目录会在页面中标明。
 
 打开页面时读取本机状态，不自动查询账户余额，也不自动签到或领取。「官方领取与每日提醒」只通过官方 URL Protocol 打开 WorkBuddy、TRAE CN、Qoder CN 客户端；签到、领取和资格确认都由你在官方界面完成。Windows 提醒默认关闭，可在控制台启用；点击通知会打开对应官方客户端。试跑发送一次模型请求，页面会先提示。低额度分阶段是主控可读取的偏好，建议根据最近有验收结果的同类运行生成，并可加入草稿后显式保存。
 
@@ -444,7 +457,7 @@ node .\bin\agent-bridge.mjs config set-order trae,codebuddy,qoder,copilot
 
 ## 安全边界
 
-- 任务说明会要求执行助手只在工作目录内改动，避开凭据和无关重构，并禁止推送、发版和改写 Git 历史。CLI 路径的实际工具权限由所用执行助手和运行环境控制；OpenCode ACP 试点只按结构化路径和工作目录决定 `allow_once`，不是操作系统沙箱。
+- 任务说明会要求执行 Agent 只在工作目录内改动，避开凭据和无关重构，并禁止推送、发版和改写 Git 历史。CLI 路径的实际工具权限由所用执行 Agent 和运行环境控制；ACP 的 `workspace-v1` 只按结构化路径和工作目录决定 `allow_once`，不是操作系统沙箱。
 - 桥接器会拒绝在 `verify` 里执行受限制的命令，例如 `git push`。默认策略检查跟踪分支对应的上游提交是否变化，发现异常会让该次运行以失败结束。
 - 任务书、CLI 输出和验收结果会写入本地状态目录。任务内容也会按所选 CLI 的正常流程提交给其服务。请按所用服务的数据规则选择任务，避免在任务书里放入凭据，并将日志与备份保留在本机。
 - 官方领取提醒只使用代码内置的官方 URL Protocol 和 Windows 通知，不接受请求方传入任意 URL，不读取平台 Cookie、Token 或设备指纹，也不自动提交签到或领取。
@@ -498,12 +511,12 @@ node tools\handoff-manifest.mjs verify --file <文件>
 
 - 剥离凭据形状的变量：`*_API_KEY`、`*_TOKEN`、`*_SECRET`、`*_PASSWORD`、`*_CREDENTIAL`、`*_PRIVATE_KEY`，以及 `AWS_*`/`GOOGLE_APPLICATION_*` 中带密钥后缀的项。
 - 保留 `PATH`、`APPDATA`、`AGENT_BRIDGE_HOME` 等运行必需项；`AWS_REGION`、`GOOGLE_CLOUD_PROJECT` 这类非密钥变量不会被误删。
-- 显式传入的 `env` 永远保留并覆盖宿主值——真需要给某个适配器传 key 时，必须写在配置里，而不是指望继承。
+- 显式传入的 `env` 永远保留并覆盖宿主值，但只能用于非凭据的运行参数。自定义 Agent 的 API Key、Token 和登录态应由 Agent 自己管理，不写入注册表或主控配置。
 
 ## 目录结构
 
 ```
-codex-agent-bridge/
+agent-quota-relay/
 ├─ .agents/plugins/marketplace.json     # 本地 marketplace
 ├─ install.ps1                          # Codex 安装/重装
 ├─ install-claude.ps1                   # Claude Code 安装及 MCP 注册
