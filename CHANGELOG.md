@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.5.1
 
 - Added a full English README with the same beginner-oriented console walkthrough and screenshots.
+- Aligned the release source archive with `main`, so the released source ships the full English README.
 
 ## 0.5.0
 

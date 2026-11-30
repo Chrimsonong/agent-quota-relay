@@ -183,7 +183,7 @@ test('ACP initializes, creates a private session, selects model/effort/executor 
   assert.deepEqual(messages[0].params, {
     protocolVersion: 1,
     clientCapabilities: {},
-    clientInfo: { name: 'agent-quota-relay', version: '0.5.0', title: 'Agent Quota Relay' },
+    clientInfo: { name: 'agent-quota-relay', version: '0.5.1', title: 'Agent Quota Relay' },
   });
   assert.deepEqual(messages[1].params, { cwd: path.resolve(entries.find((entry) => entry.direction === 'start').cwd), mcpServers: [] });
   assert.deepEqual(messages[2].params, { sessionId: 'ses_fake_acp', configId: 'model', value: 'provider/model' });

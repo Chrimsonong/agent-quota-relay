@@ -1,6 +1,6 @@
 {
   "name": "agent-quota-relay",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "description": "Delegate coding and verification work across local agent CLIs using their existing quotas and plans.",
