@@ -5,7 +5,7 @@ coding agents. A controller AI calls the bridge over MCP, the bridge delegates a
 scoped task to an installed agent over **ACP** or **CLI**, then independently
 reruns the verification commands and records evidence, usage and failures.
 
-This is an English summary. The full documentation is in [README.md](README.md).
+This is an English summary. The full documentation is in [README.md](README.md). Current release: `0.5.0`.
 
 ## Requirements
 

@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - Raised the Node.js minimum to 22; CI now runs the full suite on Node 22/24.
 - Pinned GitHub Actions, added Dependabot, CodeQL, issue/PR templates, and release-tag protection.
 - Added public-readiness security, privacy, uninstall, contribution and third-party documentation.
+- Reorganized the README as a beginner-oriented console guide with example screenshots.
 - Removed the self-hosted runner workflow from the public main branch.
 
 ## 0.4.0
