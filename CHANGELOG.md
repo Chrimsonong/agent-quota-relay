@@ -1,12 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- Raised the Node.js minimum to 22; CI now runs the full suite on Node 22/24.
+- Pinned GitHub Actions, added Dependabot, CodeQL, issue/PR templates, and release-tag protection.
+- Added public-readiness security, privacy, uninstall, contribution and third-party documentation.
+- Removed the self-hosted runner workflow from the public main branch.
+
 ## 0.4.0
 
 - Added a user-level registry for custom ACP Agents, CLI Agents and MCP controllers.
 - Added a generic ACP v1 client while keeping the OpenCode pilot and CLI fallback.
 - Added dynamic Agent IDs, `bridge_agents`, and registry management in the local console and MCP configuration tools.
 - Added `workspace-v1` permission handling, CLI `bridge-result-v1` parsing, credential scanning, run ID validation, and registry hardening.
-- Added Windows CI, secret scanning, and public-readiness documentation.
+- Added Windows CI and secret scanning.
 
 ## 0.1.1
 
