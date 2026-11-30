@@ -3,7 +3,7 @@ setlocal
 chcp 65001 >nul
 where.exe node >nul 2>nul
 if errorlevel 1 (
-  echo Node.js 20 or later is required.
+  echo Node.js 22 or later is required.
   pause
   exit /b 1
 )

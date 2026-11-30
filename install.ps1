@@ -36,8 +36,8 @@ Assert-Command node
 Assert-Command codex
 
 $nodeMajor = [int](& node -p "process.versions.node.split('.')[0]")
-if ($nodeMajor -lt 20) {
-  throw "Node.js >= 20 is required, found $(& node --version)"
+if ($nodeMajor -lt 22) {
+  throw "Node.js >= 22 is required, found $(& node --version)"
 }
 $manifest = Join-Path $root 'plugins\agent-quota-relay\.codex-plugin\plugin.json'
 $expectedVersion = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).version

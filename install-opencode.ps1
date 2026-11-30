@@ -30,7 +30,7 @@ $state = Join-Path $dest 'state'
 
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { throw 'Required command not found: node' }
 $nodeMajor = [int](& node -p "process.versions.node.split('.')[0]")
-if ($nodeMajor -lt 20) { throw "Node.js >= 20 is required, found $(& node --version)" }
+if ($nodeMajor -lt 22) { throw "Node.js >= 22 is required, found $(& node --version)" }
 if (-not (Test-Path $source)) { throw "Plugin source not found: $source" }
 
 if (-not $Check) {

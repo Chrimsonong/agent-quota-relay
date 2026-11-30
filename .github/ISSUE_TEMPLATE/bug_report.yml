@@ -1,0 +1,71 @@
+name: Bug report
+description: Report a reproducible problem with Agent Quota Relay.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not include API keys, tokens, cookies, private keys, personal paths, or private task logs.
+        For a security issue, use the process in SECURITY.md instead of this form.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and why it is wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Reproduction steps
+      description: Include the smallest task, command, or UI path that reproduces the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Agent Quota Relay version
+      placeholder: "0.4.0"
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      placeholder: "22.x or 24.x"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2"
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: MCP host and Agent transport
+      placeholder: "Codex + OpenCode CLI, Claude Code + custom ACP Agent, ..."
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or screenshots
+      description: Remove credentials, personal paths, and private repository content before pasting.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I removed credentials and personal data from this report.
+          required: true
+        - label: This is not a security vulnerability report.
+          required: true

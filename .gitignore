@@ -8,6 +8,8 @@
 # Agent state, task evidence and credentials
 **/.codex/
 **/.opencode/
+**/.claude/
+**/.agent-bridge/
 **/runs/
 **/logs/
 **/node_modules/

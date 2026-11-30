@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.4.0
+
+- Added a user-level registry for custom ACP Agents, CLI Agents and MCP controllers.
+- Added a generic ACP v1 client while keeping the OpenCode pilot and CLI fallback.
+- Added dynamic Agent IDs, `bridge_agents`, and registry management in the local console and MCP configuration tools.
+- Added `workspace-v1` permission handling, CLI `bridge-result-v1` parsing, credential scanning, run ID validation, and registry hardening.
+- Added Windows CI, secret scanning, and public-readiness documentation.
+
+## 0.1.1
+
+- Initial Agent Bridge baseline with the built-in Codex, OpenCode, Qoder CN, CodeBuddy, GitHub Copilot CLI and TRAE CLI adapters.
+- Added independent verification, evidence capture, run ledgers, and local console state views.

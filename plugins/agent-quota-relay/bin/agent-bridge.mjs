@@ -256,7 +256,7 @@ async function cmdDoctor(values) {
   const config = loadConfig();
   const status = await probeAll({ config, order: config.order });
   const checks = [];
-  checks.push({ name: 'node', ok: Number(process.versions.node.split('.')[0]) >= 20, detail: process.version });
+  checks.push({ name: 'node', ok: Number(process.versions.node.split('.')[0]) >= 22, detail: process.version });
   checks.push({ name: 'bridge-home', ok: fs.existsSync(BRIDGE_HOME), detail: BRIDGE_HOME });
   checks.push({ name: 'config', ok: fs.existsSync(CONFIG_PATH), detail: CONFIG_PATH });
   checks.push({
