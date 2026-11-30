@@ -1,14 +1,14 @@
 {
-  "name": "codex-agent-bridge-local",
+  "name": "agent-quota-relay-local",
   "interface": {
     "displayName": "Agent Quota Relay (local)"
   },
   "plugins": [
     {
-      "name": "codex-agent-bridge",
+      "name": "agent-quota-relay",
       "source": {
         "source": "local",
-        "path": "./plugins/codex-agent-bridge"
+        "path": "./plugins/agent-quota-relay"
       },
       "policy": {
         "installation": "AVAILABLE",

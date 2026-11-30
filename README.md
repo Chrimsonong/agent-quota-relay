@@ -60,7 +60,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 .\install.ps1
 ```
 
-也可以手动运行 `codex plugin marketplace add .` 和 `codex plugin add codex-agent-bridge@codex-agent-bridge-local`。
+也可以手动运行 `codex plugin marketplace add .` 和 `codex plugin add agent-quota-relay@agent-quota-relay-local`。
 
 ### Claude Code
 
@@ -77,7 +77,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
 
 ### 其他主控
 
-支持本机 stdio MCP 的主控可以启动同一个服务。配置命令为 `node`，参数为本仓库内 `plugins/codex-agent-bridge/server/mcp-server.mjs` 的绝对路径。环境变量 `AGENT_BRIDGE_HOST` 填当前主控标识，`AGENT_BRIDGE_HOME` 填专用状态目录的绝对路径。每个主控使用自己的状态目录，状态目录与派活工作目录分开。例如 `C:/BridgeTrial/state` 和 `C:/BridgeTrial/work`。
+支持本机 stdio MCP 的主控可以启动同一个服务。配置命令为 `node`，参数为本仓库内 `plugins/agent-quota-relay/server/mcp-server.mjs` 的绝对路径。环境变量 `AGENT_BRIDGE_HOST` 填当前主控标识，`AGENT_BRIDGE_HOME` 填专用状态目录的绝对路径。每个主控使用自己的状态目录，状态目录与派活工作目录分开。例如 `C:/BridgeTrial/state` 和 `C:/BridgeTrial/work`。
 
 已实测 Qoder CN 在 `dont_ask` 模式下需要显式允许指定 MCP 查询与调用，CodeBuddy CLI 可用 `NoDefer(mcp__agent-bridge__bridge_status)` 暴露延迟加载的状态工具。桌面 WorkBuddy 连接器需单独验证。
 
@@ -94,7 +94,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收中枢**。主控 AI
         serverName: agent-bridge
         transport: stdio
         command: 'C:/Tools/node.exe'
-        args: ['C:/AgentBridge/plugins/codex-agent-bridge/server/mcp-server.mjs']
+        args: ['C:/AgentBridge/plugins/agent-quota-relay/server/mcp-server.mjs']
         env:
           AGENT_BRIDGE_HOST: dsh
           AGENT_BRIDGE_HOME: 'C:/BridgeTrial/state'
@@ -244,18 +244,18 @@ CLI 没有统一输出格式。新 CLI 需要输出 `bridge-result-v1`，现有�
 #### 本机管理命令
 
 ```powershell
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs agents list
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs agents add --file .\my-agent.json
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs agents test my-acp-agent
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs agents remove my-acp-agent
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs agents list
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs agents add --file .\my-agent.json
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs agents test my-acp-agent
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs agents remove my-acp-agent
 
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs controllers add --id my-editor --label "我的主控" --bridge-home "C:\Users\me\.agent-bridge\hosts\my-editor"
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs controllers list
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs controllers remove my-editor
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs controllers add --id my-editor --label "我的主控" --bridge-home "C:\Users\me\.agent-bridge\hosts\my-editor"
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs controllers list
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs controllers remove my-editor
 
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs registry status
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs registry off
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs registry on
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs registry status
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs registry off
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs registry on
 ```
 
 也可以双击 `open-console.cmd`，在“Agent 与主控注册”区域用表单管理。`agents test` 只做静态探测，不发送模型请求；真实试跑仍使用 `smoke --adapter <id>` 或控制台试跑按钮。
@@ -286,7 +286,7 @@ AGENT_BRIDGE_HOME=<该主控的绝对状态目录>
 也可以直接在 PowerShell 里运行以下命令。
 
 ```powershell
-cd .\plugins\codex-agent-bridge
+cd .\plugins\agent-quota-relay
 
 # 静态状态（不消耗额度）
 node .\bin\agent-bridge.mjs status
@@ -327,10 +327,10 @@ node .\bin\agent-bridge.mjs report
 打开页面时读取本机状态，不自动查询账户余额，也不自动签到或领取。「官方领取与每日提醒」只通过官方 URL Protocol 打开 WorkBuddy、TRAE CN、Qoder CN 客户端；签到、领取和资格确认都由你在官方界面完成。Windows 提醒默认关闭，可在控制台启用；点击通知会打开对应官方客户端。试跑发送一次模型请求，页面会先提示。低额度分阶段是主控可读取的偏好，建议根据最近有验收结果的同类运行生成，并可加入草稿后显式保存。
 
 ```powershell
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs console --no-open
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs console --no-open
 
 # 可选：固定本机端口，便于脚本或预览工具连接
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs console --no-open --port 4318
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs console --no-open --port 4318
 ```
 
 上面的命令只启动服务并打印登录链接。本机控制台仅监听 `127.0.0.1`，本次启动链接用于验证访问身份。
@@ -348,25 +348,25 @@ Agent Bridge 不提供账户余额查询。需要查看 OpenCode、Qoder、CodeB
 
 ```powershell
 # 查看官方入口和提醒状态
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards status
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards status
 
 # 打开官方客户端
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards open trae
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards open trae
 
 # 在官方客户端完成后手动确认
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards confirm trae
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards confirm trae
 
 # 启用每日提醒（默认 10:05）
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards reminder on
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards reminder on
 
 # 更改提醒时间
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards reminder on --time 09:30
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards reminder on --time 09:30
 
 # 关闭提醒
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards reminder off
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards reminder off
 
 # 立即发送一次提醒测试
-node .\plugins\codex-agent-bridge\bin\agent-bridge.mjs rewards toast workbuddy
+node .\plugins\agent-quota-relay\bin\agent-bridge.mjs rewards toast workbuddy
 ```
 
 提醒只发送 Windows 通知，不读取 Cookie、Token 或设备指纹，不模拟点击，不调用社区逆向端点，也不会自动提交签到或领取。手动确认按当前 Windows 用户保存，所有主控共享；确认记录会在 14 天后自动清理。官方规则和资格可能变化，请以官方客户端当时显示为准。
@@ -526,7 +526,7 @@ agent-quota-relay/
 ├─ open-console.cmd                     # Windows 本机网页控制台入口
 ├─ backup-codex-state.ps1               # Codex 状态备份 + 哈希清单
 ├─ tools/handoff-manifest.mjs           # 交接清单生成与校验
-├─ plugins/codex-agent-bridge/
+├─ plugins/agent-quota-relay/
 │  ├─ .codex-plugin/plugin.json         # 插件清单
 │  ├─ .mcp.json                         # MCP stdio 服务声明
 │  ├─ bin/agent-bridge.mjs              # 手工调试 CLI

@@ -3,7 +3,7 @@
   Install or refresh the opencode copy of Agent Bridge.
 
 .DESCRIPTION
-  Copies the plugin from .\plugins\codex-agent-bridge
+  Copies the plugin from .\plugins\agent-quota-relay
   into %USERPROFILE%\.config\opencode\agent-bridge\plugin (a copy, not a link),
   and leaves the OpenCode-specific state directory
   (%USERPROFILE%\.config\opencode\agent-bridge\state) untouched.
@@ -23,7 +23,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$source = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'plugins\codex-agent-bridge'
+$source = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) 'plugins\agent-quota-relay'
 $dest = Join-Path $env:USERPROFILE '.config\opencode\agent-bridge'
 $target = Join-Path $dest 'plugin'
 $state = Join-Path $dest 'state'

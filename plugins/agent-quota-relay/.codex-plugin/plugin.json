@@ -1,5 +1,5 @@
 {
-  "name": "codex-agent-bridge",
+  "name": "agent-quota-relay",
   "version": "0.4.0",
   "description": "Use the quotas and plans you already have to delegate coding tasks to local agent CLIs, with availability checks, independent verification, and run reports.",
   "author": {

@@ -7,5 +7,5 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node "%~dp0plugins\codex-agent-bridge\bin\agent-bridge.mjs" console %*
+node "%~dp0plugins\agent-quota-relay\bin\agent-bridge.mjs" console %*
 if errorlevel 1 pause

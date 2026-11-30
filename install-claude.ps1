@@ -16,7 +16,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$source = Join-Path $PSScriptRoot 'plugins\codex-agent-bridge'
+$source = Join-Path $PSScriptRoot 'plugins\agent-quota-relay'
 $bridgeRoot = Join-Path $env:USERPROFILE '.claude\agent-bridge'
 $target = Join-Path $bridgeRoot 'plugin'
 $state = Join-Path $bridgeRoot 'state'

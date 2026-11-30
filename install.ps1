@@ -17,8 +17,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$pluginName = 'codex-agent-bridge'
-$marketplaceName = 'codex-agent-bridge-local'
+$pluginName = 'agent-quota-relay'
+$marketplaceName = 'agent-quota-relay-local'
 
 function Assert-Command([string]$Name) {
   if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
@@ -39,7 +39,7 @@ $nodeMajor = [int](& node -p "process.versions.node.split('.')[0]")
 if ($nodeMajor -lt 20) {
   throw "Node.js >= 20 is required, found $(& node --version)"
 }
-$manifest = Join-Path $root 'plugins\codex-agent-bridge\.codex-plugin\plugin.json'
+$manifest = Join-Path $root 'plugins\agent-quota-relay\.codex-plugin\plugin.json'
 $expectedVersion = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json).version
 if (-not $expectedVersion) { throw 'Plugin manifest has no version.' }
 

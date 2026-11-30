@@ -413,7 +413,7 @@ export async function runAcp({
     const initialized = await request('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: 'codex-agent-bridge', version: '0.4.0', title: 'Agent Quota Relay' },
+      clientInfo: { name: 'agent-quota-relay', version: '0.4.0', title: 'Agent Quota Relay' },
     });
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version: ${initialized?.protocolVersion ?? 'missing'}`);
     meta.protocolVersion = initialized.protocolVersion;
