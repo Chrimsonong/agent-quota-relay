@@ -1,0 +1,25 @@
+name: Full integration (self-hosted)
+
+# Optional. This exercises the adapters against the CLIs installed on a trusted
+# Windows machine. It is manual-only until a runner labelled
+# `agent-quota-relay` is registered.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: [self-hosted, Windows, agent-quota-relay]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Full test suite
+        working-directory: plugins/agent-quota-relay
+        run: npm test
+      - name: MCP handshake
+        working-directory: plugins/agent-quota-relay
+        run: npm run test:mcp

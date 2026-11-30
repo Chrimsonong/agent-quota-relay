@@ -9,6 +9,16 @@ permissions:
   contents: read
 
 jobs:
+  security-scan:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Scan tracked files for credentials
+        run: node .github/scripts/secret-scan.mjs
+
   test:
     runs-on: windows-latest
     strategy:
