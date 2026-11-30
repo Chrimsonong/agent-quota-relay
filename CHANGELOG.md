@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added a full English README with the same beginner-oriented console walkthrough and screenshots.
+
 ## 0.5.0
 
 - Raised the Node.js minimum to 22; CI now runs the full suite on Node 22/24.
