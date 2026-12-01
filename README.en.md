@@ -4,6 +4,8 @@ Agent Quota Relay is a **local multi-agent delegation and verification tool** fo
 
 It is not a model service, does not display account balances, and does not auto check in or bypass provider limits. For balance checks, use a mature tool such as Pane. The repository is named `agent-quota-relay`; the internal engine, CLI command and MCP name remain `agent-bridge` for compatibility with existing installs. This project is not affiliated with or endorsed by OpenCode, Qoder CN, CodeBuddy, GitHub Copilot, TRAE, WorkBuddy or their vendors.
 
+> **About Antigravity:** its [terms of service](https://antigravity.google/terms) forbid using entitlements or credentials (such as OAuth tokens) provided by Antigravity outside the official runtime, modifying or bypassing that runtime, repurposing the harness as a raw model proxy for an external agent loop, or sharing, pooling or reselling individual entitlements. Violations may suspend your Antigravity access, with an appeal path, and Google states this does not affect the rest of your Google account. Calling it through supported interfaces is explicitly permitted: via ACP, as a subagent from another harness, or through the headless CLI. This project only supports those supported paths; do not move or reuse its credentials outside the official runtime.
+
 [中文 README](README.md)
 
 > This README is written for **complete beginners on Windows** who have never used MCP or ACP. You only need to unzip a folder and run commands in PowerShell. If a term is unfamiliar, start with "Terms in plain English".

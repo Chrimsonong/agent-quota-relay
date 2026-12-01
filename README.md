@@ -4,6 +4,8 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 
 它不是模型服务，也不显示账户余额；不会自动签到或绕过平台限制。需要查看余额时，建议使用 Pane 等成熟工具。仓库名为 `agent-quota-relay`，内部引擎、CLI 命令和 MCP 名称保留 `agent-bridge`，以兼容现有安装。本项目与 OpenCode、Qoder CN、CodeBuddy、GitHub Copilot、TRAE、WorkBuddy 等厂商无隶属或背书关系；相关名称仅用于说明兼容对象。
 
+> **关于 Antigravity：** 它的[服务条款](https://antigravity.google/terms)禁止把 Antigravity 提供的凭据（如 OAuth 令牌）拿到官方运行时之外使用、修改或绕过运行时、或把它改造成供外部代理循环使用的原始模型代理，也禁止在多用户间共享、合并或转卖额度；违反可能导致 Antigravity 访问被暂停（可申诉，官方说明不影响 Google 账号）。通过受支持接口调用是条款明确允许的，例如经 ACP 接入、作为其他主控的子代理、或无头 CLI。本项目只支持这类受支持方式，请勿在官方运行时之外搬运或转用它的凭据。
+
 [English README](README.en.md)
 
 > 这份 README 按**完全没接触过 MCP/ACP 的 Windows 用户**来写。你只需要会解压文件、在 PowerShell 里运行命令。遇到不懂的名词，先看下面的「先把名词说清楚」。
