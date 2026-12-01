@@ -93,7 +93,7 @@ node -v
 
 ### 第 2 步：下载项目
 
-1. 打开 https://github.com/yanghongt/agent-quota-relay 。
+1. 打开 https://github.com/Chrimsonong/agent-quota-relay 。
 2. 点绿色的 **Code** 按钮，再点 **Download ZIP**。
 3. 解压到一个简单路径，例如：
 
