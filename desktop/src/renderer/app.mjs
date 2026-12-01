@@ -42,6 +42,11 @@ const readList = $('read-list');
 const writeSummary = $('write-summary');
 const readSummary = $('read-summary');
 const probeBtn = $('probe');
+const probeAllBtn = $('probe-all');
+const probeDialog = $('probe-dialog');
+const probeSub = $('probe-sub');
+const probeBody = $('probe-body');
+const probeClose = $('probe-close');
 const refreshBtn = $('refresh');
 const consoleBtn = $('console');
 const runsList = $('runs-list');
@@ -550,6 +555,15 @@ function firstReady(mode) {
   return null;
 }
 
+function readyList(mode) {
+  const list = [];
+  for (const id of routing(mode)) {
+    const adapter = adapterById(id);
+    if (adapter && statusOf(adapter, mode).key === 'ok') list.push(adapter);
+  }
+  return list;
+}
+
 async function onProbe() {
   if (state.probeBusy || !state.host) return;
   const target = firstReady(state.mode);
@@ -585,6 +599,68 @@ async function onProbe() {
     probeBtn.textContent = '试跑一次';
     loadDashboard();
   }
+}
+
+async function onProbeAll() {
+  if (state.probeBusy || !state.host) return;
+  const targets = readyList(state.mode);
+  if (!targets.length) {
+    showToast('当前列表没有就绪的 Agent');
+    return;
+  }
+  const minutes = Math.max(1, Math.round((targets.length * 20) / 60));
+  const ok = await confirmAction(
+    `会依次真实调用 ${targets.length} 个 Agent。每个大约 20 秒，总共可能要 ${minutes} 分钟甚至更久，并且会分别消耗各家额度。期间请不要关闭面板。`,
+    '开始（耗时较长）',
+  );
+  if (!ok) return;
+
+  state.probeBusy = true;
+  probeBtn.disabled = true;
+  probeAllBtn.disabled = true;
+  const results = [];
+  try {
+    for (const [index, target] of targets.entries()) {
+      const label = target.label || target.id;
+      probeAllBtn.textContent = `全部试跑 ${index + 1}/${targets.length}…`;
+      try {
+        const result = await invoke('probe', { hostId: state.host.id, adapterId: target.id });
+        if (!result.ok) throw result.error || { message: '试跑失败。' };
+        const data = result.data || {};
+        results.push({
+          label,
+          ok: data.ok === true,
+          detail: data.ok
+            ? (Number.isFinite(data.latencyMs) ? `${data.latencyMs}ms` : '通过')
+            : errText(data.errorKind),
+        });
+      } catch (error) {
+        results.push({ label, ok: false, detail: error?.message || '试跑失败。' });
+      }
+    }
+  } finally {
+    state.probeBusy = false;
+    probeBtn.disabled = false;
+    probeAllBtn.disabled = false;
+    probeAllBtn.textContent = '全部试跑';
+  }
+  showProbeResults(results);
+  loadDashboard();
+}
+
+function showProbeResults(results) {
+  const passed = results.filter((item) => item.ok).length;
+  probeSub.textContent = `${passed}/${results.length} 通过`;
+  probeBody.replaceChildren(...results.map((item) => {
+    const row = el('div', 'probe-row');
+    const glyph = el('span', `probe-glyph ${item.ok ? 'pass' : 'fail'}`, item.ok ? '✓' : '✕');
+    glyph.setAttribute('aria-hidden', 'true');
+    const name = el('span', 'probe-name', item.label);
+    const detail = el('span', `probe-detail${item.ok ? '' : ' fail'}`, item.detail);
+    row.append(glyph, name, detail);
+    return row;
+  }));
+  if (!probeDialog.open) probeDialog.showModal();
 }
 
 /* ------------------------------------------------------------------ runs */
@@ -720,6 +796,9 @@ function bindEvents() {
   });
 
   probeBtn.addEventListener('click', onProbe);
+  probeBtn.addEventListener('click', onProbe);
+  probeAllBtn.addEventListener('click', onProbeAll);
+  probeClose.addEventListener('click', () => probeDialog.close());
   refreshBtn.addEventListener('click', () => loadDashboard());
   consoleBtn.addEventListener('click', () => invoke('console'));
 
@@ -741,7 +820,7 @@ function bindEvents() {
 
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
-    if (dialog.open || confirmDialog.open) return;
+    if (dialog.open || confirmDialog.open || probeDialog.open) return;
     if (!hostMenu.hidden) closeMenu();
     invoke('hide');
   });

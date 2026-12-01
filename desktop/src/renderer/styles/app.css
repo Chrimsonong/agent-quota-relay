@@ -262,7 +262,7 @@ html[data-demo="1"] body {
 
 /* 操作行 */
 .actions {
-  display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
   margin-top: 16px;
 }
 .btn {
@@ -444,6 +444,25 @@ html[data-demo="1"] body {
 .confirm-dialog .dialog-head { border-bottom: 0; padding-bottom: 2px; }
 .dialog-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding: 10px 14px 16px; }
 .dialog-actions .btn { height: 38px; }
+
+/* probe results */
+.probe-dialog { width: 322px; }
+.probe-row {
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 0;
+  font-size: 13px;
+}
+.probe-row + .probe-row { border-top: .5px solid var(--sep); }
+.probe-glyph {
+  width: 18px; height: 18px; flex: none;
+  border-radius: 50%; display: grid; place-items: center;
+  font-size: 9px; font-weight: 700; color: #fff;
+}
+.probe-glyph.pass { background: var(--success); }
+.probe-glyph.fail { background: var(--danger); }
+.probe-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.probe-detail { flex: none; font-size: 12px; color: var(--text-2); }
+.probe-detail.fail { color: var(--danger); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
