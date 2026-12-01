@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { computePopoverBounds } from '../src/main/placement.mjs';
+import { computePopoverBounds, positionFits } from '../src/main/placement.mjs';
 
 const SIZE = { width: 400, height: 600 };
 
@@ -124,4 +124,26 @@ test('always returns integers inside the work area for fractional inputs', () =>
     const bounds = computePopoverBounds({ tray, point, display, size });
     assertInside(bounds, display.workArea);
   }
+});
+
+test('accepts a remembered position that still fits a work area', () => {
+  const displays = [{ workArea: { x: 0, y: 0, width: 1920, height: 1040 } }];
+  assert.equal(positionFits({ x: 1512, y: 432, size: SIZE, displays }), true);
+});
+
+test('rejects remembered positions off screen or hanging over an edge', () => {
+  const displays = [
+    { workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
+    { workArea: { x: -1920, y: -1080, width: 1920, height: 1040 } },
+  ];
+
+  // The monitor that used to hold the panel is gone.
+  assert.equal(positionFits({ x: 5000, y: 300, size: SIZE, displays }), false);
+  assert.equal(positionFits({ x: -3000, y: -900, size: SIZE, displays }), false);
+  assert.equal(positionFits({ x: 1521, y: 440, size: SIZE, displays: [displays[0]] }), false);
+  assert.equal(positionFits({ x: 1512, y: 441, size: SIZE, displays: [displays[0]] }), false);
+  assert.equal(positionFits({ x: -1, y: 0, size: SIZE, displays: [displays[0]] }), false);
+
+  // An exact fit on the secondary display with negative coordinates is fine.
+  assert.equal(positionFits({ x: -400, y: -648, size: SIZE, displays }), true);
 });

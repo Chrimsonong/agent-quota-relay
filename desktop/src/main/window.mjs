@@ -1,7 +1,7 @@
 import { BrowserWindow, net, protocol, screen } from 'electron';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { computePopoverBounds } from './placement.mjs';
+import { computePopoverBounds, positionFits } from './placement.mjs';
 
 export const PANEL_SIZE = { width: 400, height: 662 };
 
@@ -28,7 +28,7 @@ export function createPanelWindow({ preloadPath, opaque = false }) {
     transparent: !opaque,
     backgroundColor: opaque ? '#E9E9EE' : undefined,
     resizable: false,
-    movable: false,
+    movable: true,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -58,8 +58,21 @@ export function placementFor(win, tray) {
   return computePopoverBounds({ tray: tray?.getBounds(), point, display, size });
 }
 
-export function showPanel(win, tray) {
-  const bounds = placementFor(win, tray);
+export function showPanel(win, tray, savedPosition = null) {
+  const size = win.getBounds();
+  let bounds = null;
+  if (
+    savedPosition &&
+    positionFits({ x: savedPosition.x, y: savedPosition.y, size, displays: screen.getAllDisplays() })
+  ) {
+    bounds = {
+      x: Math.round(savedPosition.x),
+      y: Math.round(savedPosition.y),
+      width: size.width,
+      height: size.height,
+    };
+  }
+  if (!bounds) bounds = placementFor(win, tray);
   win.setBounds(bounds);
   win.show();
   win.focus();

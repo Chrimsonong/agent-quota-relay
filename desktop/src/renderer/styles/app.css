@@ -73,6 +73,8 @@ html[data-demo="1"] body {
   gap: 10px;
   padding: 14px 16px 10px;
   flex: none;
+  -webkit-app-region: drag;
+  user-select: none;
 }
 
 .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
@@ -107,6 +109,10 @@ html[data-demo="1"] body {
 .host:hover { background: rgba(120, 120, 128, .18); }
 .host .host-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host svg { width: 10px; height: 10px; opacity: .55; flex: none; }
+
+/* 顶栏是拖动区，内部控件单独声明可点击 */
+.bar .icon-btn,
+.bar .host { -webkit-app-region: no-drag; }
 
 /* 宿主菜单 */
 .menu {

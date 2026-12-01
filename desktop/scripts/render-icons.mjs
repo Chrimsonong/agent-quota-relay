@@ -14,7 +14,7 @@ const out = path.join(root, 'resources');
 
 const jobs = [
   { html: 'render-icon.html', prefix: 'icon', sizes: [16, 32, 48, 256] },
-  { html: 'render-tray.html', prefix: 'tray', sizes: [16, 32] },
+  { html: 'render-tray.html', prefix: 'tray', sizes: [16, 20, 24, 32] },
 ];
 
 async function shoot(browser, html, size, target) {

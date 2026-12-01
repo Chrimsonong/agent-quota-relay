@@ -30,6 +30,7 @@ if (!app.requestSingleInstanceLock()) {
   let isQuitting = false;
   let stopped = false;
   let hideTimer = null;
+  let savePositionTimer = null;
 
   function scheduleHide() {
     clearTimeout(hideTimer);
@@ -38,18 +39,52 @@ if (!app.requestSingleInstanceLock()) {
     }, 150);
   }
 
+  function positionFile() {
+    return path.join(app.getPath('userData'), 'panel-position.json');
+  }
+
+  function loadSavedPosition() {
+    try {
+      const data = JSON.parse(fs.readFileSync(positionFile(), 'utf8'));
+      if (Number.isFinite(data?.x) && Number.isFinite(data?.y)) return { x: data.x, y: data.y };
+    } catch {
+      // Missing or unreadable file: fall back to the tray anchor.
+    }
+    return null;
+  }
+
+  function rememberPosition() {
+    if (!win || win.isDestroyed()) return;
+    try {
+      const [x, y] = win.getPosition();
+      fs.mkdirSync(path.dirname(positionFile()), { recursive: true });
+      fs.writeFileSync(positionFile(), JSON.stringify({ x, y }));
+    } catch {
+      // Remembering the position is best-effort only.
+    }
+  }
+
+  function resetPanelPosition() {
+    try {
+      fs.rmSync(positionFile(), { force: true });
+    } catch {
+      // Still fall back to the tray anchor.
+    }
+    openPanel();
+  }
+
   function togglePanel() {
     clearTimeout(hideTimer);
     if (win.isVisible()) {
       win.hide();
       return;
     }
-    showPanel(win, tray);
+    showPanel(win, tray, loadSavedPosition());
   }
 
   function openPanel() {
     clearTimeout(hideTimer);
-    showPanel(win, tray);
+    showPanel(win, tray, loadSavedPosition());
   }
 
   function openWebConsole() {
@@ -88,7 +123,12 @@ if (!app.requestSingleInstanceLock()) {
     installProtocol();
     if (smoke) return runSmoke();
 
-    win = createPanelWindow({ preloadPath, opaque: Boolean(captureAt) });    win.on('blur', scheduleHide);
+    win = createPanelWindow({ preloadPath, opaque: Boolean(captureAt) });
+    win.on('blur', scheduleHide);
+    win.on('moved', () => {
+      clearTimeout(savePositionTimer);
+      savePositionTimer = setTimeout(rememberPosition, 300);
+    });
     win.on('close', (event) => {
       if (!isQuitting) {
         event.preventDefault();
@@ -101,6 +141,7 @@ if (!app.requestSingleInstanceLock()) {
       onToggle: togglePanel,
       onOpenPanel: openPanel,
       onOpenConsole: openWebConsole,
+      onResetPosition: resetPanelPosition,
       getAutostart: autostartEnabled,
       setAutostart,
       onQuit: quit,

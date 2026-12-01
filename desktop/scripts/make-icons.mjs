@@ -1,11 +1,6 @@
 #!/usr/bin/env node
-// Builds Windows .ico files from PNG renders.
-//
-// Render the SVGs first (Edge is available on Windows 11):
-//   msedge --headless=new --disable-gpu --hide-scrollbars ^
-//     --default-background-color=00000000 --window-size=256,256 ^
-//     --screenshot=resources\png\icon-256.png resources\icon.svg
-// Repeat for 48/32/16 (icon) and 32/16 (tray), then run:
+// Builds Windows .ico files from PNG renders. Render the SVGs first, then:
+//   node_modules/.bin/electron scripts/render-icons.mjs
 //   node scripts/make-icons.mjs
 
 import fs from 'node:fs';
@@ -51,5 +46,5 @@ function read(sizes, prefix) {
 if (!fs.existsSync(pngDir)) throw new Error(`Missing ${pngDir}; render the SVGs first.`);
 
 fs.writeFileSync(path.join(root, 'resources', 'icon.ico'), buildIco(read([16, 32, 48, 256], 'icon')));
-fs.writeFileSync(path.join(root, 'resources', 'tray.ico'), buildIco(read([16, 32], 'tray')));
+fs.writeFileSync(path.join(root, 'resources', 'tray.ico'), buildIco(read([16, 20, 24, 32], 'tray')));
 process.stdout.write('Wrote resources/icon.ico and resources/tray.ico\n');
