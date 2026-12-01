@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Agent Quota Relay — 桌面弹窗预览</title>
+<style>
+  :root {
+    --bg: #f2f2f7;
+    --surface: #ffffff;
+    --surface-2: #efeff4;
+    --text: #1c1c1e;
+    --text-2: #6e6e73;
+    --text-3: #a1a1a6;
+    --sep: rgba(60, 60, 67, .12);
+    --accent: #2f6feb;
+    --success: #34c759;
+    --warn: #ff9f0a;
+    --danger: #ff3b30;
+    --r-sm: 8px;
+    --r-md: 14px;
+    --r-lg: 22px;
+    --ease: cubic-bezier(.32, .72, 0, 1);
+    --font: "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body { height: 100%; }
+
+  body {
+    margin: 0;
+    font-family: var(--font);
+    font-size: 15px;
+    color: var(--text);
+    background:
+      radial-gradient(1200px 800px at 18% 0%, #dbe4f7 0%, transparent 55%),
+      radial-gradient(900px 700px at 88% 100%, #e7ddf6 0%, transparent 60%),
+      #e9e9ee;
+    display: grid;
+    place-items: center;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* 只有预览才有的画布提示，真实窗口里不存在 */
+  .stage-note {
+    position: fixed;
+    left: 28px;
+    bottom: 24px;
+    font-size: 12px;
+    color: #6e6e73;
+    letter-spacing: .02em;
+  }
+
+  .panel {
+    width: 380px;
+    max-height: 662px;
+    display: flex;
+    flex-direction: column;
+    background: rgba(242, 242, 247, .88);
+    backdrop-filter: blur(40px) saturate(180%);
+    -webkit-backdrop-filter: blur(40px) saturate(180%);
+    border-radius: var(--r-lg);
+    box-shadow:
+      0 0 0 .5px rgba(0, 0, 0, .08),
+      0 24px 60px -12px rgba(20, 25, 60, .35),
+      0 8px 20px -8px rgba(20, 25, 60, .25);
+    overflow: hidden;
+    animation: pop .24s var(--ease) both;
+  }
+
+  @keyframes pop {
+    from { opacity: 0; transform: translateY(6px) scale(.985); }
+    to { opacity: 1; transform: none; }
+  }
+
+  /* 顶栏 */
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 14px 16px 10px;
+  }
+
+  .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+
+  .mark {
+    width: 24px; height: 24px;
+    border-radius: 7px;
+    display: grid; place-items: center;
+    font-size: 10px; font-weight: 700; letter-spacing: .02em;
+    color: #fff;
+    background: linear-gradient(160deg, #4c8dff, #2f6feb 55%, #2456c9);
+    box-shadow: 0 1px 2px rgba(47, 111, 235, .35), inset 0 .5px 0 rgba(255,255,255,.45);
+    flex: none;
+  }
+
+  .title {
+    font-size: 15px; font-weight: 600; letter-spacing: -.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .host {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 30px; padding: 0 10px 0 12px;
+    border: 0; border-radius: 15px;
+    background: rgba(120, 120, 128, .12);
+    color: var(--text);
+    font: inherit; font-size: 13px; font-weight: 500;
+    cursor: pointer;
+    transition: background .18s var(--ease);
+  }
+  .host:hover { background: rgba(120, 120, 128, .18); }
+  .host svg { width: 10px; height: 10px; opacity: .55; }
+
+  /* 分段控件 */
+  .segmented {
+    position: relative;
+    display: grid; grid-template-columns: 1fr 1fr;
+    margin: 2px 16px 12px;
+    padding: 2px;
+    background: rgba(120, 120, 128, .12);
+    border-radius: 9px;
+    isolation: isolate;
+  }
+  .segmented button {
+    position: relative; z-index: 1;
+    height: 30px; border: 0; border-radius: 7px;
+    background: transparent;
+    font: inherit; font-size: 13px; font-weight: 500;
+    color: var(--text);
+    cursor: pointer;
+    transition: color .18s var(--ease);
+  }
+  .segmented button[aria-selected="false"] { color: var(--text-2); }
+  .thumb {
+    position: absolute; z-index: 0;
+    top: 2px; left: 2px;
+    width: calc(50% - 2px); height: 30px;
+    background: var(--surface);
+    border-radius: 7px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .12), 0 0 0 .5px rgba(0, 0, 0, .04);
+    transition: transform .22s var(--ease);
+  }
+  .segmented[data-mode="read"] .thumb { transform: translateX(100%); }
+
+  /* 滚动区 */
+  .scroll {
+    overflow-y: auto;
+    padding: 0 16px 4px;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(120,120,128,.35) transparent;
+  }
+  .scroll::-webkit-scrollbar { width: 8px; }
+  .scroll::-webkit-scrollbar-thumb {
+    background: rgba(120,120,128,.28); border-radius: 4px;
+    border: 2px solid transparent; background-clip: content-box;
+  }
+
+  .group + .group { margin-top: 14px; }
+  .actions + .group { margin-top: 16px; }
+
+  .group-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    padding: 0 4px 7px;
+  }
+  .group-head .label {
+    font-size: 12px; font-weight: 600; letter-spacing: .04em;
+    text-transform: uppercase; color: var(--text-2);
+  }
+  .summary {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12px; color: var(--text-2);
+  }
+
+  .card {
+    background: var(--surface);
+    border-radius: var(--r-md);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 0 0 .5px rgba(0, 0, 0, .03);
+    overflow: hidden;
+  }
+
+  .row {
+    display: flex; align-items: center; gap: 10px;
+    min-height: 50px;
+    padding: 8px 12px 8px 14px;
+    position: relative;
+    cursor: default;
+    transition: background .15s var(--ease);
+  }
+  .row + .row::before {
+    content: "";
+    position: absolute; top: 0; left: 14px; right: 0;
+    border-top: .5px solid var(--sep);
+  }
+  .row:hover { background: rgba(120, 120, 128, .05); }
+
+  .rank {
+    width: 20px; flex: none;
+    font-size: 13px; font-variant-numeric: tabular-nums;
+    color: var(--text-3); text-align: center;
+  }
+
+  .name { flex: 1; min-width: 0; }
+  .name b {
+    display: block;
+    font-size: 15px; font-weight: 500; letter-spacing: -.01em;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .name small {
+    display: block; margin-top: 1px;
+    font-size: 12px; color: var(--text-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .state {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 12px; color: var(--text-2); flex: none;
+  }
+
+  .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--text-3); flex: none;
+  }
+  .dot.ok { background: var(--success); box-shadow: 0 0 0 3px rgba(52,199,89,.14); }
+  .dot.cool { background: var(--warn); box-shadow: 0 0 0 3px rgba(255,159,10,.14); }
+  .dot.err { background: var(--danger); box-shadow: 0 0 0 3px rgba(255,59,48,.14); }
+  .dot.off { background: #c7c7cc; }
+
+  .more {
+    width: 26px; height: 26px; flex: none;
+    display: grid; place-items: center;
+    border: 0; border-radius: 7px; background: transparent;
+    color: var(--text-3); cursor: pointer;
+  }
+  .more:hover { background: rgba(120,120,128,.12); color: var(--text-2); }
+  .more svg { width: 14px; height: 14px; }
+
+  /* 操作行 */
+  .actions {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 8px;
+    margin-top: 16px;
+  }
+  .btn {
+    height: 40px; border: 0; border-radius: 11px;
+    font: inherit; font-size: 14px; font-weight: 500;
+    cursor: pointer;
+    transition: filter .15s var(--ease), transform .1s var(--ease), background .15s var(--ease);
+  }
+  .btn:active { transform: scale(.985); }
+  .btn.primary {
+    background: var(--accent); color: #fff;
+    box-shadow: 0 1px 2px rgba(47,111,235,.35), inset 0 .5px 0 rgba(255,255,255,.25);
+  }
+  .btn.primary:hover { filter: brightness(1.06); }
+  .btn.secondary { background: rgba(120,120,128,.12); color: var(--text); }
+  .btn.secondary:hover { background: rgba(120,120,128,.18); }
+  .btn[disabled] { opacity: .55; cursor: default; }
+
+  /* 最近运行 */
+  .run {
+    display: flex; align-items: center; gap: 10px;
+    min-height: 46px; padding: 8px 12px 8px 14px;
+    position: relative;
+  }
+  .run + .run::before {
+    content: ""; position: absolute; top: 0; left: 44px; right: 0;
+    border-top: .5px solid var(--sep);
+  }
+  .run .glyph {
+    width: 20px; height: 20px; flex: none;
+    border-radius: 50%; display: grid; place-items: center;
+    font-size: 10px; font-weight: 700; color: #fff;
+  }
+  .glyph.pass { background: var(--success); }
+  .glyph.fail { background: var(--danger); }
+  .run .what { flex: 1; min-width: 0; font-size: 13px; }
+  .run .what b { font-weight: 500; }
+  .run .what small { color: var(--text-2); }
+  .run .when { font-size: 12px; color: var(--text-3); flex: none; }
+  .run .chev { color: var(--text-3); flex: none; }
+
+  /* 底栏 */
+  .foot {
+    display: flex; align-items: center; gap: 10px;
+    padding: 10px 16px 14px;
+    border-top: .5px solid var(--sep);
+    background: rgba(242, 242, 247, .72);
+  }
+  .foot .label { font-size: 12px; color: var(--text-2); flex: none; }
+  .pips { display: flex; gap: 5px; flex: 1; }
+  .pip {
+    width: 22px; height: 20px; border-radius: 6px;
+    background: rgba(120,120,128,.14);
+    display: grid; place-items: center;
+    font-size: 10px; font-weight: 600; color: var(--text-3);
+  }
+  .pip.done { background: rgba(52,199,89,.16); color: #1e8a3d; }
+  .link {
+    border: 0; background: none; padding: 0;
+    font: inherit; font-size: 12px; font-weight: 500;
+    color: var(--accent); cursor: pointer;
+  }
+
+  .empty {
+    padding: 18px 14px; font-size: 13px; color: var(--text-2); text-align: center;
+  }
+
+  /* toast */
+  .toast {
+    position: absolute; left: 50%; bottom: 64px;
+    transform: translate(-50%, 8px);
+    padding: 9px 14px; border-radius: 12px;
+    background: rgba(28, 28, 30, .86);
+    color: #fff; font-size: 13px;
+    opacity: 0; pointer-events: none;
+    transition: opacity .2s var(--ease), transform .2s var(--ease);
+    backdrop-filter: blur(12px);
+    white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  .panel { position: relative; }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<div class="panel" role="dialog" aria-label="Agent Quota Relay 弹窗预览">
+
+  <header class="bar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">AB</span>
+      <span class="title">Agent Quota Relay</span>
+    </div>
+    <button class="host" type="button" id="host">
+      Codex
+      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.6 5 6.6l3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </header>
+
+  <div class="segmented" data-mode="write" role="tablist" aria-label="任务模式">
+    <span class="thumb" aria-hidden="true"></span>
+    <button type="button" role="tab" aria-selected="true" data-mode="write">写任务</button>
+    <button type="button" role="tab" aria-selected="false" data-mode="read">只读任务</button>
+  </div>
+
+  <div class="scroll" id="scroll">
+
+    <section class="group" data-panel="write">
+      <div class="group-head">
+        <span class="label">写任务</span>
+        <span class="summary"><i class="dot ok"></i>3 就绪 · 1 冷却</span>
+      </div>
+      <div class="card">
+        <div class="row">
+          <span class="rank">1</span>
+          <span class="name"><b>CodeBuddy CLI</b><small>写 · 默认模型</small></span>
+          <span class="state"><i class="dot ok"></i>就绪</span>
+          <button class="more" type="button" aria-label="更多"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/></svg></button>
+        </div>
+        <div class="row">
+          <span class="rank">2</span>
+          <span class="name"><b>Qoder CN CLI</b><small>写 · 默认模型</small></span>
+          <span class="state"><i class="dot ok"></i>就绪</span>
+          <button class="more" type="button" aria-label="更多"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/></svg></button>
+        </div>
+        <div class="row">
+          <span class="rank">3</span>
+          <span class="name"><b>TRAE CLI</b><small>冷却至 14:32</small></span>
+          <span class="state"><i class="dot cool"></i>冷却</span>
+          <button class="more" type="button" aria-label="更多"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/></svg></button>
+        </div>
+        <div class="row">
+          <span class="rank">4</span>
+          <span class="name"><b>GitHub Copilot CLI</b><small>未登录</small></span>
+          <span class="state"><i class="dot off"></i>不可用</span>
+          <button class="more" type="button" aria-label="更多"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="group" data-panel="read" hidden>
+      <div class="group-head">
+        <span class="label">只读任务</span>
+        <span class="summary"><i class="dot ok"></i>2 就绪</span>
+      </div>
+      <div class="card">
+        <div class="row">
+          <span class="rank">1</span>
+          <span class="name"><b>OpenCode</b><small>只读 · 默认模型</small></span>
+          <span class="state"><i class="dot ok"></i>就绪</span>
+          <button class="more" type="button" aria-label="更多"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/></svg></button>
+        </div>
+        <div class="row">
+          <span class="rank">2</span>
+          <span class="name"><b>Qoder CN CLI</b><small>只读 · 默认模型</small></span>
+          <span class="state"><i class="dot ok"></i>就绪</span>
+          <button class="more" type="button" aria-label="更多"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="3" r="1.3" fill="currentColor"/><circle cx="8" cy="8" r="1.3" fill="currentColor"/><circle cx="8" cy="13" r="1.3" fill="currentColor"/></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <div class="actions">
+      <button class="btn primary" type="button" id="probe">试跑一次</button>
+      <button class="btn secondary" type="button" id="open-console">网页控制台</button>
+    </div>
+
+    <section class="group">
+      <div class="group-head">
+        <span class="label">最近运行</span>
+        <span class="summary">今天 3 次</span>
+      </div>
+      <div class="card">
+        <div class="run">
+          <span class="glyph pass" aria-hidden="true">✓</span>
+          <span class="what"><b>已通过</b> · CodeBuddy<small> </small></span>
+          <span class="when">2 分钟前</span>
+        </div>
+        <div class="run">
+          <span class="glyph fail" aria-hidden="true">✕</span>
+          <span class="what"><b>验收失败</b> · Qoder<small> · npm test 退出码 1</small></span>
+          <span class="when">15 分钟前</span>
+        </div>
+        <div class="run">
+          <span class="glyph pass" aria-hidden="true">✓</span>
+          <span class="what"><b>已通过</b> · OpenCode<small> </small></span>
+          <span class="when">1 小时前</span>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <footer class="foot">
+    <span class="label">今日领取</span>
+    <div class="pips" aria-label="今日领取进度">
+      <span class="pip done">✓</span>
+      <span class="pip done">✓</span>
+      <span class="pip">3</span>
+    </div>
+    <button class="link" type="button" id="rewards">去领取</button>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</div>
+
+<p class="stage-note">预览：380px 紧凑弹窗 · 点分段控件与按钮可交互</p>
+
+<script>
+  const seg = document.querySelector('.segmented');
+  const panels = { write: document.querySelector('[data-panel="write"]'), read: document.querySelector('[data-panel="read"]') };
+  const toast = document.getElementById('toast');
+  let timer;
+
+  function showToast(text) {
+    toast.textContent = text;
+    toast.classList.add('show');
+    clearTimeout(timer);
+    timer = setTimeout(() => toast.classList.remove('show'), 1800);
+  }
+
+  seg.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-mode]');
+    if (!button) return;
+    const mode = button.dataset.mode;
+    seg.dataset.mode = mode;
+    for (const item of seg.querySelectorAll('button')) item.setAttribute('aria-selected', String(item === button));
+    panels.write.hidden = mode !== 'write';
+    panels.read.hidden = mode !== 'read';
+  });
+
+  document.getElementById('probe').addEventListener('click', (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+    const original = button.textContent;
+    button.textContent = '试跑中…';
+    setTimeout(() => {
+      button.disabled = false;
+      button.textContent = original;
+      showToast('CodeBuddy 试跑通过 · 820ms');
+    }, 1400);
+  });
+
+  document.getElementById('open-console').addEventListener('click', () => showToast('将打开网页控制台'));
+  document.getElementById('rewards').addEventListener('click', () => showToast('打开官方领取入口'));
+  document.getElementById('host').addEventListener('click', () => showToast('切换宿主：Codex / Claude Code / OpenCode'));
+</script>
+</body>
+</html>

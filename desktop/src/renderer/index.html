@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Agent Quota Relay</title>
+<link rel="stylesheet" href="styles/tokens.css">
+<link rel="stylesheet" href="styles/app.css">
+</head>
+<body>
+
+<div class="panel" role="dialog" aria-label="Agent Quota Relay">
+
+  <div class="offline" id="offline" role="status" aria-live="polite" hidden>
+    <i class="dot"></i><span id="offline-text">无法连接本机服务，正在重试…</span>
+  </div>
+
+  <header class="bar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">AB</span>
+      <span class="title">Agent Quota Relay</span>
+    </div>
+    <div class="bar-actions">
+      <button class="icon-btn" type="button" id="refresh" aria-label="刷新状态" title="刷新状态">↻</button>
+      <button class="host" type="button" id="host" aria-haspopup="menu" aria-expanded="false" aria-controls="host-menu">
+        <span class="host-label" id="host-label">选择宿主</span>
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M2 3.6 5 6.6l3-3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="menu" id="host-menu" role="menu" aria-label="切换宿主" hidden></div>
+
+  <div class="segmented" id="segmented" data-mode="write" role="tablist" aria-label="任务模式">
+    <span class="thumb" aria-hidden="true"></span>
+    <button type="button" role="tab" aria-selected="true" data-mode="write" id="tab-write">写任务</button>
+    <button type="button" role="tab" aria-selected="false" data-mode="read" id="tab-read">只读任务</button>
+  </div>
+
+  <div class="scroll" id="scroll">
+
+    <div class="boot" id="boot">
+      <div class="boot-title" id="boot-title">正在连接本机服务…</div>
+      <p class="boot-detail" id="boot-detail"></p>
+    </div>
+
+    <div id="content" hidden>
+
+      <section class="group" data-panel="write" id="panel-write">
+        <div class="group-head">
+          <span class="label">写任务</span>
+          <span class="summary" id="write-summary"></span>
+        </div>
+        <div class="card" id="write-list" role="list"></div>
+      </section>
+
+      <section class="group" data-panel="read" id="panel-read" hidden>
+        <div class="group-head">
+          <span class="label">只读任务</span>
+          <span class="summary" id="read-summary"></span>
+        </div>
+        <div class="card" id="read-list" role="list"></div>
+      </section>
+
+      <div class="actions">
+        <button class="btn primary" type="button" id="probe">试跑一次</button>
+        <button class="btn secondary" type="button" id="console">网页控制台</button>
+      </div>
+
+      <section class="group">
+        <div class="group-head">
+          <span class="label">最近运行</span>
+          <span class="summary" id="runs-summary"></span>
+        </div>
+        <div class="card" id="runs-list" role="list"></div>
+      </section>
+
+    </div>
+
+  </div>
+
+  <footer class="foot" id="foot" hidden>
+    <span class="label" id="rewards-label">今日领取</span>
+    <div class="pips" id="rewards-pips" aria-label="今日领取进度"></div>
+    <button class="link" type="button" id="rewards-open">去领取</button>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog class="run-dialog" id="run-dialog" aria-labelledby="run-dialog-title">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="run-dialog-title">运行详情</h2>
+          <p class="dialog-sub" id="run-dialog-sub"></p>
+        </div>
+        <button class="dialog-close" type="button" id="run-dialog-close" aria-label="关闭详情">✕</button>
+      </header>
+      <div class="dialog-body" id="run-dialog-body"></div>
+    </div>
+  </dialog>
+
+  <dialog class="run-dialog confirm-dialog" id="confirm-dialog" aria-labelledby="confirm-title">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="confirm-title">确认操作</h2>
+          <p class="dialog-sub" id="confirm-text"></p>
+        </div>
+      </header>
+      <div class="dialog-actions">
+        <button class="btn secondary" type="button" id="confirm-cancel">取消</button>
+        <button class="btn primary" type="button" id="confirm-ok">继续</button>
+      </div>
+    </div>
+  </dialog>
+
+</div>
+
+<script type="module" src="app.mjs"></script>
+</body>
+</html>

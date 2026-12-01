@@ -1,0 +1,41 @@
+appId: com.agentbridge.quota-relay
+productName: Agent Quota Relay
+copyright: Copyright © 2026 Agent Quota Relay contributors
+
+directories:
+  output: release
+  buildResources: resources
+
+files:
+  - src/**
+  - resources/icon.ico
+  - resources/tray.ico
+  - package.json
+
+extraResources:
+  - from: ../plugins/agent-quota-relay
+    to: agent-quota-relay
+    filter:
+      - bin/**
+      - src/**
+      - server/**
+      - package.json
+      - plugin.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: resources/icon.ico
+  artifactName: AgentQuotaRelay-Setup-${version}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Agent Quota Relay
+  deleteAppDataOnUninstall: false

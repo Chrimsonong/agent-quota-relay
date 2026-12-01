@@ -25,3 +25,9 @@
 **/*.key
 **/*.pfx
 **/*.zip
+
+# Desktop client build output and rendered previews
+/desktop/release/
+/desktop/resources/png/
+/desktop/preview/preview.png
+/desktop/preview/frame.png
