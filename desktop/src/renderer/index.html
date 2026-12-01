@@ -66,6 +66,7 @@
 
       <div class="actions">
         <button class="btn primary" type="button" id="probe">试跑一次</button>
+        <button class="btn secondary" type="button" id="probe-all">全部试跑</button>
         <button class="btn secondary" type="button" id="console">网页控制台</button>
       </div>
 
@@ -99,6 +100,19 @@
         <button class="dialog-close" type="button" id="run-dialog-close" aria-label="关闭详情">✕</button>
       </header>
       <div class="dialog-body" id="run-dialog-body"></div>
+    </div>
+  </dialog>
+
+  <dialog class="run-dialog probe-dialog" id="probe-dialog" aria-labelledby="probe-title">
+    <div class="dialog-inner">
+      <header class="dialog-head">
+        <div>
+          <h2 id="probe-title">试跑结果</h2>
+          <p class="dialog-sub" id="probe-sub"></p>
+        </div>
+        <button class="dialog-close" type="button" id="probe-close" aria-label="关闭结果">✕</button>
+      </header>
+      <div class="dialog-body" id="probe-body"></div>
     </div>
   </dialog>
 
