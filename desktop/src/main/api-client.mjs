@@ -23,10 +23,10 @@ function fromStatus(status, payload) {
 }
 
 export function createApiClient({ getSession, timeoutMs = 8000, fetchImpl = fetch }) {
-  return async function request(method, pathname, body) {
+  return async function request(method, pathname, body, options = {}) {
     const { origin, token } = await getSession();
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? timeoutMs);
     const write = !['GET', 'HEAD'].includes(method);
     try {
       const response = await fetchImpl(`${origin}${pathname}`, {
