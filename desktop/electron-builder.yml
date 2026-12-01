@@ -9,7 +9,7 @@ directories:
 files:
   - src/**
   - resources/icon.ico
-  - resources/tray.ico
+  - resources/tray.png
   - package.json
 
 extraResources:

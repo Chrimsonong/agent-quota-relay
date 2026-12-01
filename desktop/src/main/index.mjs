@@ -13,7 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
 const rendererDir = path.join(root, 'src', 'renderer');
 const preloadPath = path.join(root, 'src', 'preload', 'preload.cjs');
-const trayIconPath = path.join(root, 'resources', 'tray.ico');
+const trayIconPath = path.join(root, 'resources', 'tray.png');
 
 const smoke = process.argv.includes('--smoke');
 const startHidden = process.argv.includes('--hidden');

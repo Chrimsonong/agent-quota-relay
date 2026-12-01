@@ -46,5 +46,4 @@ function read(sizes, prefix) {
 if (!fs.existsSync(pngDir)) throw new Error(`Missing ${pngDir}; render the SVGs first.`);
 
 fs.writeFileSync(path.join(root, 'resources', 'icon.ico'), buildIco(read([16, 32, 48, 256], 'icon')));
-fs.writeFileSync(path.join(root, 'resources', 'tray.ico'), buildIco(read([16, 20, 24, 32], 'tray')));
-process.stdout.write('Wrote resources/icon.ico and resources/tray.ico\n');
+process.stdout.write('Wrote resources/icon.ico\n');

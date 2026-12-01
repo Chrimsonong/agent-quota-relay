@@ -3,7 +3,7 @@
 //   node_modules/.bin/electron scripts/render-icons.mjs
 // Then build the .ico files with: node scripts/make-icons.mjs
 
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, nativeImage } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +14,7 @@ const out = path.join(root, 'resources');
 
 const jobs = [
   { html: 'render-icon.html', prefix: 'icon', sizes: [16, 32, 48, 256] },
-  { html: 'render-tray.html', prefix: 'tray', sizes: [16, 20, 24, 32] },
+  { html: 'render-tray.html', prefix: 'tray', sizes: [256] },
 ];
 
 async function shoot(browser, html, size, target) {
@@ -51,5 +51,11 @@ app.whenReady().then(async () => {
       process.stdout.write(`${job.prefix}-${size}.png\n`);
     }
   }
+  // Screenshotting the SVG at 16px produces a shifted, incomplete glyph on
+  // scaled displays; downscale a full-size render instead.
+  const traySource = path.join(pngDir, 'tray-256.png');
+  const trayIcon = nativeImage.createFromPath(traySource).resize({ width: 16, height: 16, quality: 'good' });
+  fs.writeFileSync(path.join(out, 'tray.png'), trayIcon.toPNG());
+  process.stdout.write('tray.png\n');
   app.quit();
 });
