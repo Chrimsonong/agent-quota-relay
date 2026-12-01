@@ -49,3 +49,17 @@ export function computePopoverBounds({ tray, point, display, size, gap = GAP }) 
     height,
   };
 }
+
+/**
+ * True when a panel of `size` placed at x/y would sit fully inside one of the
+ * displays' work areas. Used to decide whether a remembered position is still
+ * on screen after a monitor was unplugged or the resolution changed.
+ */
+export function positionFits({ x, y, size, displays }) {
+  return displays.some(({ workArea }) =>
+    x >= workArea.x &&
+    y >= workArea.y &&
+    x + size.width <= workArea.x + workArea.width &&
+    y + size.height <= workArea.y + workArea.height
+  );
+}

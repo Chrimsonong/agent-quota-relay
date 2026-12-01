@@ -266,9 +266,10 @@ The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.1.exe`. I
 ### Use it
 
 - Click the tray icon to show or hide the panel.
+- Drag the header to move the panel; the position is remembered on next open and falls back to the tray when it is no longer on screen.
 - Click outside the panel to hide it.
 - Press `Esc` to close run details first, then the panel.
-- Right-click the tray icon for: open panel, open web console, start at login, quit.
+- Right-click the tray icon for: open panel, open web console, reset panel position, start at login, quit.
 - Closing the panel does not quit the app; only **Quit** in the tray menu does.
 
 The first version is read-only: view agent status, run a smoke test, read recent runs and handle daily rewards. Change order or models in the web console.
