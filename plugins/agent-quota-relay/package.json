@@ -20,11 +20,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/yanghongt/agent-quota-relay.git"
+    "url": "git+https://github.com/Chrimsonong/agent-quota-relay.git"
   },
-  "homepage": "https://github.com/yanghongt/agent-quota-relay#readme",
+  "homepage": "https://github.com/Chrimsonong/agent-quota-relay#readme",
   "bugs": {
-    "url": "https://github.com/yanghongt/agent-quota-relay/issues"
+    "url": "https://github.com/Chrimsonong/agent-quota-relay/issues"
   },
   "license": "MIT"
 }

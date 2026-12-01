@@ -91,7 +91,7 @@ You should see `v22.x.x` or `v24.x.x`. If you see `v20` or lower, install Node 2
 
 ### Step 2: Download the project
 
-1. Open https://github.com/yanghongt/agent-quota-relay .
+1. Open https://github.com/Chrimsonong/agent-quota-relay .
 2. Click the green **Code** button, then **Download ZIP**.
 3. Unzip it to a simple path such as:
 
