@@ -27,6 +27,7 @@ Windows CI verifies Node.js 22/24, the full test suite, the MCP handshake and a 
 - [What you need](#what-you-need)
 - [Install in 5 minutes](#install-in-5-minutes)
 - [Open the console](#open-the-console)
+- [Desktop client (optional)](#desktop-client-optional)
 - [First console setup](#first-console-setup)
 - [Add a custom agent](#add-a-custom-agent)
 - [Add a custom controller](#add-a-custom-controller)
@@ -232,6 +233,49 @@ From top to bottom:
 8. **Recent runs**: delegation records and verification summaries.
 
 > The screenshots use a temporary demo state directory, not your real data.
+
+## Desktop client (optional)
+
+Besides the web console, the repository ships a tray client: click the tray icon to open a compact panel, click outside it to hide it again, and keep no browser window around.
+
+It shares the same local service and configuration as the web console, and both can run at the same time.
+
+### Run it
+
+The requirements match the plugin: Node.js 22 or newer.
+
+```powershell
+cd desktop
+npm install
+npm start
+```
+
+The panel opens on first start, and the tray icon appears in the notification area.
+
+### Build an installer
+
+```powershell
+cd desktop
+npm run dist
+```
+
+The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.1.0.exe`. It installs per user and needs no administrator rights.
+
+### Use it
+
+- Click the tray icon to show or hide the panel.
+- Click outside the panel to hide it.
+- Press `Esc` to close run details first, then the panel.
+- Right-click the tray icon for: open panel, open web console, start at login, quit.
+- Closing the panel does not quit the app; only **Quit** in the tray menu does.
+
+The first version is read-only: view agent status, run a smoke test, read recent runs and handle daily rewards. Change order or models in the web console.
+
+### Notes
+
+- The desktop client starts its own local service instance; the web console keeps working the old way, and neither affects the other.
+- The access token stays in the main process and never reaches the page.
+- The installer is unsigned, so SmartScreen may warn on first run.
 
 ## First console setup
 

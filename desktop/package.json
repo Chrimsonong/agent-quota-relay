@@ -1,0 +1,19 @@
+{
+  "name": "agent-quota-relay-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Tray client for Agent Quota Relay. Reuses the local console service and API.",
+  "main": "src/main/index.mjs",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke",
+    "test": "node --test \"test/*.test.mjs\"",
+    "icons": "node scripts/make-icons.mjs",
+    "dist": "electron-builder --win --x64"
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0"
+  }
+}
