@@ -280,15 +280,18 @@ function statusOf(adapter, mode) {
   if (adapter.installed === false) {
     return { key: 'missing', text: '未安装', dot: 'off', sub: '未安装' };
   }
-  if (adapter.disabled || (adapter.auth && adapter.auth !== 'ok')) {
-    const sub = adapter.disabled ? '已停用' : adapter.auth === 'missing' ? '未登录' : '登录未知';
-    return { key: 'off', text: '不可用', dot: 'off', sub };
+  if (adapter.disabled) {
+    return { key: 'off', text: '不可用', dot: 'off', sub: '已停用' };
+  }
+  if (adapter.auth === 'missing') {
+    return { key: 'off', text: '不可用', dot: 'off', sub: '未登录' };
+  }
+  if (adapter.ready === true) {
+    const sub = adapter.auth === 'ok' ? baseSubtitle(adapter.id, mode) : '登录待首次调用确认';
+    return { key: 'ok', text: '就绪', dot: 'ok', sub };
   }
   if (adapter.lastError) {
     return { key: 'error', text: '最近失败', dot: 'err', sub: errText(adapter.lastError.kind) };
-  }
-  if (adapter.ready === true) {
-    return { key: 'ok', text: '就绪', dot: 'ok', sub: baseSubtitle(adapter.id, mode) };
   }
   return { key: 'off', text: '不可用', dot: 'off', sub: baseSubtitle(adapter.id, mode) };
 }

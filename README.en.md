@@ -259,7 +259,7 @@ cd desktop
 npm run dist
 ```
 
-The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.1.0.exe`. It installs per user and needs no administrator rights.
+The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.1.exe`. It installs per user and needs no administrator rights.
 
 ### Use it
 
