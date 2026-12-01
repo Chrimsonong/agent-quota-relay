@@ -561,7 +561,11 @@ async function onProbe() {
 
   state.probeBusy = true;
   probeBtn.disabled = true;
+  const startedAt = Date.now();
   probeBtn.textContent = '试跑中…';
+  const ticker = setInterval(() => {
+    probeBtn.textContent = `试跑中… ${Math.round((Date.now() - startedAt) / 1000)}s`;
+  }, 1000);
   try {
     const result = await invoke('probe', { hostId: state.host.id, adapterId: target.id });
     if (!result.ok) throw result.error || { message: '试跑失败。' };
@@ -575,6 +579,7 @@ async function onProbe() {
   } catch (error) {
     showToast(error?.message || '试跑失败。');
   } finally {
+    clearInterval(ticker);
     state.probeBusy = false;
     probeBtn.disabled = false;
     probeBtn.textContent = '试跑一次';
