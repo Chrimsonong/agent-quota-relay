@@ -261,7 +261,7 @@ cd desktop
 npm run dist
 ```
 
-产物是 `desktop\release\AgentQuotaRelay-Setup-0.1.0.exe`。按当前用户安装，不需要管理员权限。
+产物是 `desktop\release\AgentQuotaRelay-Setup-0.5.1.exe`。按当前用户安装，不需要管理员权限。
 
 ### 使用
 

@@ -149,6 +149,23 @@ test('aborts an unresponsive request and reports TIMEOUT', async () => {
   });
 });
 
+test('a per-call timeout overrides the client default', async () => {
+  const client = makeClient(
+    (_url, { signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(abortError()));
+      }),
+    60_000,
+  );
+
+  const started = Date.now();
+  await assert.rejects(client('POST', '/api/hosts/host-1/probe', {}, { timeoutMs: 10 }), (error) => {
+    assert.equal(error.code, 'TIMEOUT');
+    return true;
+  });
+  assert.ok(Date.now() - started < 5_000, 'the per-call timeout should win over the 60s default');
+});
+
 test('error objects never include the session token', async () => {
   const client = makeClient(async () => jsonResponse(403, { error: '请求来源校验失败。' }));
 

@@ -14,14 +14,14 @@ function session() {
   return ensureConsole();
 }
 
-async function call(method, pathname, body) {
+async function call(method, pathname, body, options) {
   const request = createApiClient({ getSession: session });
   try {
-    return await request(method, pathname, body);
+    return await request(method, pathname, body, options);
   } catch (error) {
     if (error instanceof BridgeError && error.code === 'SESSION_LOST') {
       await restartConsole();
-      return await createApiClient({ getSession: session })(method, pathname, body);
+      return await createApiClient({ getSession: session })(method, pathname, body, options);
     }
     throw error;
   }
@@ -57,7 +57,8 @@ export function registerBridgeIpc({ hidePanel, quitApp, openConsole }) {
     probe: async (input) => {
       if (hosts.size === 0) await refreshHosts();
       validateAdapterId(input.adapterId);
-      return call('POST', `/api/hosts/${hostId(input.hostId)}/probe`, { adapter: input.adapterId });
+      // The worker allows 150s for a live probe; the client must outlast it.
+      return call('POST', `/api/hosts/${hostId(input.hostId)}/probe`, { adapter: input.adapterId }, { timeoutMs: 170_000 });
     },
 
     reward: async (input) => {
