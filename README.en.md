@@ -10,9 +10,9 @@ It is not a model service, does not display account balances, and does not auto 
 
 > This README is written for **complete beginners on Windows** who have never used MCP or ACP. You only need to unzip a folder and run commands in PowerShell. If a term is unfamiliar, start with "Terms in plain English".
 
-## Current release (0.5.1)
+## Current source version (0.5.2)
 
-0.5.1 is released, and `main` matches the latest release source.
+Download the [latest stable release](https://github.com/Chrimsonong/agent-quota-relay/releases/latest) or see the [changelog](CHANGELOG.md).
 
 Windows CI verifies Node.js 22/24, the full test suite, the MCP handshake and a tracked-file secret scan. You can also run the full integration locally with `npm test` and `npm run test:mcp`.
 
@@ -91,8 +91,8 @@ You should see `v22.x.x` or `v24.x.x`. If you see `v20` or lower, install Node 2
 
 ### Step 2: Download the project
 
-1. Open https://github.com/Chrimsonong/agent-quota-relay .
-2. Click the green **Code** button, then **Download ZIP**.
+1. Open the [latest stable release](https://github.com/Chrimsonong/agent-quota-relay/releases/latest).
+2. Under **Assets**, download **Source code (zip)**.
 3. Unzip it to a simple path such as:
 
 ```text
@@ -261,7 +261,7 @@ cd desktop
 npm run dist
 ```
 
-The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.1.exe`. It installs per user and needs no administrator rights.
+The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.2.exe`. It installs per user and needs no administrator rights.
 
 ### Use it
 
@@ -272,7 +272,7 @@ The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.1.exe`. I
 - Right-click the tray icon for: open panel, open web console, reset panel position, start at login, quit.
 - Closing the panel does not quit the app; only **Quit** in the tray menu does.
 
-The first version is read-only: view agent status, run a smoke test, read recent runs and handle daily rewards. Change order or models in the web console.
+Use the panel to view agent status, run smoke tests, inspect or stop runs, and handle daily rewards. Change order or models in the web console.
 
 ### Notes
 
