@@ -31,7 +31,7 @@ import { normalizeStage } from '../src/stage.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI = path.join(__dirname, '..', 'bin', 'agent-bridge.mjs');
-const VERSION = '0.5.1';
+const VERSION = '0.5.2';
 const AGENT_ID = { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$', description: 'Registered agent id. Call bridge_agents to list available ids.' };
 const RUN_ID = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$', description: 'Run id returned by bridge_run.' };
 
@@ -59,6 +59,12 @@ const TOOLS = [
       properties: {
         task: { type: 'string', description: 'Self-contained task specification: goal, scope, constraints, expected report.' },
         cwd: { type: 'string', description: 'Absolute workspace directory for the delegated CLI.' },
+        read_roots: {
+          type: 'array',
+          items: { type: 'string', description: 'Absolute read-only file or directory outside the workspace.' },
+          maxItems: 16,
+          description: 'Explicit read-only roots. Adapters that cannot grant read-only access are skipped.',
+        },
         mode: { type: 'string', enum: ['write', 'read'], description: 'write (default) or read-only review.' },
         verify: { type: 'array', items: { type: 'string' }, description: 'Commands the bridge reruns itself; all must exit 0 for success.' },
         order: { type: 'array', items: AGENT_ID, description: 'Override agent order for this run.' },
@@ -217,6 +223,7 @@ async function startRun(args) {
     task,
     cwd,
     mode: args.mode === 'read' ? 'read' : 'write',
+    readRoots: Array.isArray(args.read_roots) ? args.read_roots.map(String) : [],
     verify: Array.isArray(args.verify) ? args.verify.map(String) : [],
     order: stage ? args.order : (Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order, config) : undefined),
     adapter: args.adapter || undefined,

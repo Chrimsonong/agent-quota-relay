@@ -117,6 +117,7 @@ export async function runAcp({
   timeoutMs,
   maxOutputBytes,
   allowPermissions = true,
+  readRoots = [],
   acpOptions = {},
 }) {
   const startedAt = Date.now();
@@ -301,6 +302,7 @@ export async function runAcp({
         workspaceRoot,
         mode,
         activeSessionId: sessionId,
+        readRoots,
       });
       const selected = decision.response?.outcome?.outcome === 'selected';
       const allowed = selected && decision.audit?.decision === 'allowed';
@@ -413,7 +415,7 @@ export async function runAcp({
     const initialized = await request('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: 'agent-quota-relay', version: '0.5.1', title: 'Agent Quota Relay' },
+      clientInfo: { name: 'agent-quota-relay', version: '0.5.2', title: 'Agent Quota Relay' },
     });
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version: ${initialized?.protocolVersion ?? 'missing'}`);
     meta.protocolVersion = initialized.protocolVersion;

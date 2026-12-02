@@ -72,10 +72,12 @@ function normalizeCandidate(raw, workspaceRoot) {
     const candidate = canonical.toLowerCase();
     const relative = path.relative(root, candidate);
     return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
-      ? { ok: true }
-      : { ok: false, reason: 'outside-workspace' };
+      ? { ok: true, canonical }
+      : { ok: false, reason: 'outside-workspace', canonical };
   }
-  return insideWorkspace(workspaceRoot, canonical) ? { ok: true } : { ok: false, reason: 'outside-workspace' };
+  return insideWorkspace(workspaceRoot, canonical)
+    ? { ok: true, canonical }
+    : { ok: false, reason: 'outside-workspace', canonical };
 }
 
 function collectPaths(value, output, stringItemsArePaths = false) {
@@ -108,7 +110,7 @@ function selectOption(options, kind) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-export function decideAcpPermission({ request, workspaceRoot, mode = 'write', activeSessionId }) {
+export function decideAcpPermission({ request, workspaceRoot, mode = 'write', activeSessionId, readRoots = [] }) {
   const params = isObject(request?.params) ? request.params : {};
   const toolCall = toolCallFromRequest(params);
   const options = Array.isArray(params.options) ? params.options.filter(isObject) : [];
@@ -138,6 +140,17 @@ export function decideAcpPermission({ request, workspaceRoot, mode = 'write', ac
     canonicalWorkspace = canonicalizeExistingAncestor(workspace);
   } catch {
     return finish(false, 'unresolved-workspace');
+  }
+
+  const allowedReadRoots = [];
+  for (const raw of readRoots) {
+    const value = typeof raw === 'string' ? raw : raw?.canonical;
+    if (typeof value !== 'string' || !value.trim()) continue;
+    try {
+      allowedReadRoots.push(canonicalizeExistingAncestor(path.resolve(value)));
+    } catch {
+      // Unresolvable roots grant nothing.
+    }
   }
 
   if (!activeSessionId || params.sessionId !== activeSessionId) return finish(false, 'wrong-session');
@@ -178,10 +191,15 @@ export function decideAcpPermission({ request, workspaceRoot, mode = 'write', ac
 
   if (!paths.length) return finish(false, 'path-unknown', kind);
   if (!allow) return finish(false, 'ambiguous-allow-options', kind);
+  let usedReadRoot = false;
   for (const candidate of paths) {
     const checked = normalizeCandidate(candidate, canonicalWorkspace);
-    if (!checked.ok) return finish(false, checked.reason, kind);
+    if (checked.ok) continue;
+    if (!inferredRead || !checked.canonical || !allowedReadRoots.some((root) => insideWorkspace(root, checked.canonical))) {
+      return finish(false, checked.reason, kind);
+    }
+    usedReadRoot = true;
   }
   if (inferredEdit && mode !== 'write') return finish(false, 'read-only', kind);
-  return finish(true, inferredEdit ? 'workspace-edit' : 'workspace-read', kind);
+  return finish(true, inferredEdit ? 'workspace-edit' : usedReadRoot ? 'read-root' : 'workspace-read', kind);
 }

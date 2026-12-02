@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.2
+
+- Fixed false successes when an execution agent was denied access to required files. Permission denials now carry tool, path and reason; any denial fails a read run, and a denial inside the workspace or a declared read root fails a write run. Runs that previously reported success despite missing evidence now fail with `permission_denied`.
+- Added caller-declared `read_roots` to `bridge_run` and repeatable `--read-root` to the CLI. Roots are canonicalized, deduplicated, preflighted and capped at 16; files are recorded with size and SHA-256 in `run.json`.
+- Added `needs_access` and `input_missing` error kinds. `NEEDS_ACCESS: <absolute path>` replies are captured in diagnostics, and reports open with an Access section listing roots, denials and missing paths.
+- Qoder, CodeBuddy and Copilot inject `--add-dir` for authorized read roots. TRAE, and CLI adapters in write mode, are skipped with `read_roots_unsupported`; only ACP can keep extra roots read-only in a write run. ACP permission decisions allow reads inside read roots while edits and terminal work remain workspace-only.
+- Added regression tests for path validation, denial decisions, `NEEDS_ACCESS`, four-adapter argv handling and ACP read roots. This is a behavior change: runs that used to succeed with denials must now be reviewed and re-delegated with explicit `read_roots`.
+
 ## Unreleased
 
 - Added a manual `workflow_dispatch` trigger to the CodeQL workflow.

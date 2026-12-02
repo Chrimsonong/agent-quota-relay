@@ -471,6 +471,12 @@ opencodego/glm-5.3#high
 2. `verify` 里的每条命令由桥接器重新运行并退出 0；
 3. 没有检测到疑似 push 的上游变化。
 
+### 跨工作区只读文件
+
+任务需要读 `cwd` 之外的文件时，在 `bridge_run` 传 `read_roots: ["D:\\chrome\\architecture.md"]`，或用 CLI 的 `--read-root <路径>`（可重复）。路径必须存在、绝对，最多 16 项；盘符根、用户主目录、UNC、相对路径和通配符会被拒绝。Qoder、CodeBuddy、Copilot 会注入 `--add-dir`；TRAE 的同名参数会授予写权限，因此遇到 `read_roots` 会跳过并记 `read_roots_unsupported`。ACP 由权限决策器放行只读路径，编辑与终端仍限工作区；只读根不授予任何写权限。CLI 只在只读任务里接受 `read_roots`，写任务使用它会跳过该 CLI（`read_roots_unsupported`），因为写模式下的 `--add-dir` 会变成可写工作区。
+
+权限拒绝不再算成功：只读任务出现任何拒绝即失败（`error.kind=permission_denied`），写任务仅在拒绝命中工作区或声明的只读根时失败。Agent 回复中的 `NEEDS_ACCESS: <绝对路径>` 会进入诊断并以 `needs_access` 失败。报告顶部新增 Access 段，列出只读根、拒绝路径与缺失路径。旧的“假成功”运行现在会失败，这是 0.5.2 的刻意行为变更。
+
 ## 看懂运行结果
 
 在控制台底部打开 **最近运行**，点一条记录看详情。重点看：

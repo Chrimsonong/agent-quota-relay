@@ -471,6 +471,28 @@ A write task succeeds only when:
 
 The agent saying “done” is not enough.
 
+### Reading files outside the workspace
+
+When a task must read files outside `cwd`, pass
+`read_roots: ["D:\\chrome\\architecture.md"]` to `bridge_run`, or repeat
+`--read-root <path>` on the CLI. Paths must exist and be absolute, with at most
+16 entries; drive roots, the user home root, UNC paths, relative paths and
+wildcards are rejected. Qoder, CodeBuddy and Copilot receive `--add-dir`. TRAE
+documents that flag as writable, so it is skipped with
+`read_roots_unsupported` whenever read roots are requested. ACP grants reads via
+its permission decider; edits and terminal work stay workspace-only, and read
+roots never grant write access. CLI adapters accept `read_roots` only for read
+runs: in write mode `--add-dir` would become writable, so those adapters are
+skipped with `read_roots_unsupported`.
+
+Permission denials no longer count as success: any denial fails a read run
+(`error.kind=permission_denied`), while a write run fails only when the denial
+hits the workspace or a declared read root. `NEEDS_ACCESS: <absolute path>` in
+the agent reply is recorded and fails the run with `needs_access`. Reports now
+start with an Access section listing read roots, denied paths and missing paths.
+Runs that previously reported false success now fail; this is an intentional
+behavior change in 0.5.2.
+
 ## Read the result
 
 Open **Recent runs** at the bottom of the console and click a record. Check:

@@ -36,6 +36,15 @@ import {
 import { RUN_LOCK, RUNS_DIR } from './config.mjs';
 import { acquireWorkspaceWriteLock, workspaceStateConflict } from './workspace-lock.mjs';
 import { checkStageBaseline, normalizeStage } from './stage.mjs';
+import {
+  canGrantReadRoots,
+  collectRootInputs,
+  evaluateDenials,
+  mergeDenials,
+  normalizeDenials,
+  normalizeReadRoots,
+  parseNeedsAccess,
+} from './access.mjs';
 
 const MAX_INLINE_TEXT = 20_000;
 const MAX_VERIFY_TEXT = 12_000;
@@ -53,10 +62,15 @@ function clip(text, max = MAX_INLINE_TEXT) {
   return truncate(typeof text === 'string' ? text : '', max);
 }
 
-function buildPrompt({ request, mode, verify, priorFailures }) {
+function buildPrompt({ request, mode, verify, priorFailures, readRoots = [] }) {
   const lines = [];
   lines.push('You are a coding worker delegated by the controlling agent. It owns the plan, the review and the final decision.');
-  lines.push(`Workspace: ${request.cwd}`);
+  lines.push('## Access');
+  lines.push(`Workspace (writable): ${request.cwd}`);
+  lines.push(`Read-only roots: ${readRoots.length ? readRoots.map((root) => root.canonical).join(', ') : 'none'}`);
+  lines.push('Only these locations are accessible. Do not probe others.');
+  lines.push('If a needed path is missing, stop and output exactly: NEEDS_ACCESS: <absolute path>');
+  lines.push('Never edit files under read-only roots.');
   lines.push('');
   lines.push('## Task');
   lines.push(request.task.trim());
@@ -68,7 +82,7 @@ function buildPrompt({ request, mode, verify, priorFailures }) {
     lines.push('');
   }
   lines.push('## Rules');
-  lines.push('- Work only inside the workspace above. Do not touch files outside it.');
+  lines.push('- Stay inside the workspace and read-only roots listed above. Do not touch other paths.');
   lines.push('- Do not push, publish, create releases, or rewrite git history. Do not delete files outside the workspace.');
   lines.push('- Do not read or write credentials, tokens, .env secrets, or key material.');
   lines.push('- Keep the change minimal and scoped. Do not refactor unrelated code.');
@@ -311,6 +325,7 @@ async function markStaleRuns() {
 function normalizeRequest(request, config) {
   const mode = request.mode === 'read' ? 'read' : 'write';
   const cwd = path.resolve(request.cwd || process.cwd());
+  const rawRoots = request.read_roots ?? request.readRoots;
   let order = orderForMode(config, mode, request.order);
   if (request.adapter) order = [String(request.adapter).toLowerCase()];
   const timeoutSec = Number(request.timeoutSec) > 0 ? Number(request.timeoutSec) : Number(config.policy.timeoutSec) || 900;
@@ -320,6 +335,9 @@ function normalizeRequest(request, config) {
     task: String(request.task || '').trim(),
     cwd,
     mode,
+    readRoots: Array.isArray(rawRoots)
+      ? rawRoots.filter((root) => typeof root === 'string').map((root) => root.trim()).filter(Boolean)
+      : [],
     order,
     verify: Array.isArray(request.verify)
       ? request.verify.filter((command) => typeof command === 'string').map((command) => command.trim()).filter(Boolean)
@@ -368,6 +386,13 @@ export async function runTask(input, { onUpdate } = {}) {
     evidence: {},
     result: null,
     error: null,
+    diagnostics: {
+      readRoots: [],
+      inputs: [],
+      permissionDenials: { count: 0, items: [] },
+      needsAccess: [],
+      warnings: [],
+    },
     _onUpdate: onUpdate,
   };
 
@@ -396,6 +421,24 @@ export async function runTask(input, { onUpdate } = {}) {
     await writeJson(paths.runFile, run);
     return run;
   }
+
+  const preparedRoots = normalizeReadRoots(request.readRoots, request.cwd);
+  if (!preparedRoots.ok) {
+    run.status = 'failed';
+    run.finishedAt = nowIso();
+    run.error = preparedRoots.error;
+    await writeJson(paths.runFile, run);
+    return run;
+  }
+  const readRoots = preparedRoots.roots;
+  run.diagnostics.readRoots = readRoots.map((root) => ({
+    path: root.canonical,
+    kind: root.kind,
+    sensitive: root.sensitive,
+    insideWorkspace: root.insideWorkspace,
+  }));
+  run.diagnostics.inputs = collectRootInputs(readRoots);
+  run.diagnostics.warnings.push(...preparedRoots.warnings);
 
   let releaseHost = null;
   let releaseWorkspace = null;
@@ -476,6 +519,10 @@ export async function runTask(input, { onUpdate } = {}) {
       const adapter = getAgentAdapter(id, config);
       if (!adapter) {
         run.skipped.push({ adapter: id, reason: 'unknown agent' });
+        continue;
+      }
+      if (!canGrantReadRoots(adapter, cfg?.transport === 'acp' ? 'acp' : 'cli', readRoots, request.mode)) {
+        run.skipped.push({ adapter: id, reason: 'read_roots_unsupported' });
         continue;
       }
       const resolved = resolveAdapterBin(id, config);
@@ -562,6 +609,7 @@ export async function runTask(input, { onUpdate } = {}) {
           mode: request.mode,
           verify: request.verify,
           priorFailures,
+          readRoots,
         });
         const promptFile = path.join(paths.logDir, `prompt-attempt-${attemptIndex + 1}.md`);
         await writeLog(promptFile, prompt);
@@ -597,6 +645,7 @@ export async function runTask(input, { onUpdate } = {}) {
           cwd: request.cwd,
           prompt,
           usageFile,
+          readRoots,
         });
 
         let result;
@@ -616,6 +665,7 @@ export async function runTask(input, { onUpdate } = {}) {
             usageFile,
             timeoutMs: request.timeoutSec * 1000,
             maxOutputBytes: config.policy.maxOutputBytes || 8 * 1024 * 1024,
+            readRoots,
           });
           // A spawn failure means the CLI never started, so it is not a
           // launched attempt and may still fall back to another adapter.
@@ -627,6 +677,34 @@ export async function runTask(input, { onUpdate } = {}) {
             stderr: path.join(paths.logDir, `attempt-${attempt.index}.stderr.log`),
           };
           result = invocationResult;
+        }
+
+        const denialVerdict = evaluateDenials({
+          mode: request.mode,
+          denials: result.meta?.permissionDenials,
+          cwd: request.cwd,
+          readRoots,
+        });
+        run.diagnostics.permissionDenials = mergeDenials(
+          run.diagnostics.permissionDenials,
+          result.meta?.permissionDenials,
+        );
+        run.diagnostics.warnings.push(...denialVerdict.warnings);
+        if (!denialVerdict.ok && result.ok) {
+          result.ok = false;
+          result.error = denialVerdict.error;
+        }
+        const needsAccess = parseNeedsAccess(result.text);
+        if (needsAccess.length) {
+          run.diagnostics.needsAccess = [...new Set([...run.diagnostics.needsAccess, ...needsAccess])];
+          if (result.ok) {
+            result.ok = false;
+            result.error = {
+              kind: 'needs_access',
+              message: `The delegated agent requested access to: ${needsAccess.join(', ')}`,
+              paths: needsAccess,
+            };
+          }
         }
 
         if (result.ok && request.mode === 'read' && !result.text.trim()) {
@@ -833,6 +911,19 @@ export function formatRun(run) {
   if (!run) return 'No run found.';
   const lines = [];
   lines.push(`Agent Bridge run ${run.id} - ${run.status}`);
+  if (run.diagnostics) {
+    const diagnostics = run.diagnostics;
+    const denials = normalizeDenials(diagnostics.permissionDenials);
+    const deniedPaths = [...new Set(denials.items.map((item) => item.path).filter(Boolean))];
+    lines.push('Access:');
+    lines.push(`  read-only roots: ${diagnostics.readRoots?.length ? diagnostics.readRoots.map((root) => root.path).join(', ') : 'none'}`);
+    if (denials.count) {
+      lines.push(`  permission denials: ${denials.count}${deniedPaths.length ? ` (${deniedPaths.slice(0, 4).join(', ')})` : ''}`);
+    }
+    if (diagnostics.needsAccess?.length) lines.push(`  needs access: ${diagnostics.needsAccess.join(', ')}`);
+    for (const warning of diagnostics.warnings || []) lines.push(`  warning: ${truncate(warning, 220)}`);
+    lines.push('');
+  }
   lines.push(`mode: ${run.request?.mode} - cwd: ${run.request?.cwd}`);
   if (run.request?.stage) {
     lines.push(`stage: ${run.request.stage.id} - baseline: ${run.request.stage.baseline}`);
