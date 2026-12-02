@@ -405,7 +405,9 @@ async function rewardAction(action, item) {
   try {
     const result = await api(`${hostRoute()}/rewards/${action}`, { method: 'POST', body: { platform: item.id } });
     if (action === 'open') {
-      notify(`已请求打开${item.appName}，请在官方客户端内完成操作。`);
+      notify(result.foregrounded
+        ? `已打开${item.appName}并置于前台，请在官方客户端内完成操作。`
+        : `已请求打开${item.appName}；如窗口未出现在前台，请手动切换。`);
     } else {
       state.view.rewards = result;
       notify(action === 'confirm' ? '已记录今天的手动确认；这不是平台 API 成功回执。' : '已撤销今天的手动确认。');
