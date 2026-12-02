@@ -31,6 +31,16 @@ if (!app.requestSingleInstanceLock()) {
   let stopped = false;
   let hideTimer = null;
   let savePositionTimer = null;
+  let refreshHosts = async () => ({});
+
+  async function refreshHostsForPanel() {
+    try {
+      await refreshHosts();
+      if (win && !win.isDestroyed()) win.webContents.send('bridge:hosts-refresh');
+    } catch {
+      // Keep the last known host list when discovery is unavailable.
+    }
+  }
 
   function scheduleHide() {
     clearTimeout(hideTimer);
@@ -80,11 +90,13 @@ if (!app.requestSingleInstanceLock()) {
       return;
     }
     showPanel(win, tray, loadSavedPosition());
+    void refreshHostsForPanel();
   }
 
   function openPanel() {
     clearTimeout(hideTimer);
     showPanel(win, tray, loadSavedPosition());
+    void refreshHostsForPanel();
   }
 
   function openWebConsole() {
@@ -141,13 +153,14 @@ if (!app.requestSingleInstanceLock()) {
       onToggle: togglePanel,
       onOpenPanel: openPanel,
       onOpenConsole: openWebConsole,
+      onRefreshHosts: openPanel,
       onResetPosition: resetPanelPosition,
       getAutostart: autostartEnabled,
       setAutostart,
       onQuit: quit,
     });
 
-    registerBridgeIpc({ hidePanel: () => hidePanel(win), quitApp: quit, openConsole: openWebConsole });
+    refreshHosts = registerBridgeIpc({ hidePanel: () => hidePanel(win), quitApp: quit, openConsole: openWebConsole }).refreshHosts;
 
     try {
       await ensureConsole();

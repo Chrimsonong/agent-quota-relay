@@ -768,11 +768,48 @@ function setMode(mode) {
   panelRead.hidden = mode !== 'read';
 }
 
+let hostsRefreshPending = false;
+
+async function loadHosts(announce = false) {
+  const result = await invoke('hosts');
+  if (!result.ok) throw result.error || { message: '无法获取宿主列表。' };
+  const hosts = Array.isArray(result.data?.hosts) ? result.data.hosts : [];
+  if (!hosts.length) {
+    showBoot('没有可用的宿主', '请在本机控制台添加一个宿主后再打开弹窗。');
+    return false;
+  }
+  const previousCount = state.hosts.length;
+  const previousId = state.host?.id;
+  state.hosts = hosts;
+  state.host = hosts.find((host) => host.id === previousId) || hosts[0];
+  renderHost();
+  renderHostMenu();
+  if (announce && previousCount && hosts.length !== previousCount) {
+    showToast(`宿主列表已更新：${hosts.length} 个`);
+  }
+  return true;
+}
+
+async function refreshAll() {
+  if (hostsRefreshPending) return;
+  hostsRefreshPending = true;
+  try {
+    try {
+      await loadHosts(true);
+    } catch (error) {
+      showToast(error?.message || '刷新宿主列表失败。');
+    }
+    await loadDashboard();
+  } finally {
+    hostsRefreshPending = false;
+  }
+}
+
 function onConnection(event) {
   if (!event || typeof event.state !== 'string') return;
   state.conn = event.state;
   updateOffline();
-  if (event.state === 'ok' && state.host) loadDashboard();
+  if (event.state === 'ok' && state.host) void refreshAll();
 }
 
 function bindEvents() {
@@ -801,7 +838,7 @@ function bindEvents() {
   probeBtn.addEventListener('click', onProbe);
   probeAllBtn.addEventListener('click', onProbeAll);
   probeClose.addEventListener('click', () => probeDialog.close());
-  refreshBtn.addEventListener('click', () => loadDashboard());
+  refreshBtn.addEventListener('click', () => void refreshAll());
   consoleBtn.addEventListener('click', () => invoke('console'));
 
   rewardsOpen.addEventListener('click', openReward);
@@ -817,7 +854,7 @@ function bindEvents() {
       state.timer = null;
       return;
     }
-    if (state.host) loadDashboard();
+    if (state.host) void refreshAll();
   });
 
   document.addEventListener('keydown', (event) => {
@@ -838,19 +875,10 @@ async function boot() {
     return;
   }
   if (typeof bridge.onConnection === 'function') bridge.onConnection(onConnection);
+  if (typeof bridge.onHostsRefresh === 'function') bridge.onHostsRefresh(() => { void refreshAll(); });
 
   try {
-    const result = await invoke('hosts');
-    if (!result.ok) throw result.error || { message: '无法获取宿主列表。' };
-    const hosts = Array.isArray(result.data?.hosts) ? result.data.hosts : [];
-    if (!hosts.length) {
-      showBoot('没有可用的宿主', '请在本机控制台添加一个宿主后再打开弹窗。');
-      return;
-    }
-    state.hosts = hosts;
-    state.host = hosts[0];
-    renderHost();
-    renderHostMenu();
+    if (!(await loadHosts())) return;
     await loadDashboard();
   } catch (error) {
     showBoot('无法连接本机服务', error?.message || '请稍后重试。');

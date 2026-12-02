@@ -12,4 +12,9 @@ contextBridge.exposeInMainWorld('bridge', {
     ipcRenderer.on('bridge:connection', listener);
     return () => ipcRenderer.removeListener('bridge:connection', listener);
   },
+  onHostsRefresh(callback) {
+    const listener = () => callback();
+    ipcRenderer.on('bridge:hosts-refresh', listener);
+    return () => ipcRenderer.removeListener('bridge:hosts-refresh', listener);
+  },
 });
