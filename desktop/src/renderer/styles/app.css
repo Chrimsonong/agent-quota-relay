@@ -473,3 +473,13 @@ html[data-demo="1"] body {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+.run-candidate {
+  margin-top: 0.5rem;
+}
+.candidate-report {
+  margin-top: 0.5rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 12rem;
+  overflow: auto;
+}

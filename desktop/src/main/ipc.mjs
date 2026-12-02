@@ -54,6 +54,12 @@ export function registerBridgeIpc({ hidePanel, quitApp, openConsole }) {
       return call('GET', `/api/hosts/${hostId(input.hostId)}/runs/${input.runId}`);
     },
 
+    'run-cancel': async (input) => {
+      if (hosts.size === 0) await refreshHosts();
+      validateRunId(input.runId);
+      return call('POST', `/api/hosts/${hostId(input.hostId)}/runs/${input.runId}/cancel`, {});
+    },
+
     probe: async (input) => {
       if (hosts.size === 0) await refreshHosts();
       validateAdapterId(input.adapterId);

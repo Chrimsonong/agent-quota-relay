@@ -12,6 +12,7 @@ import { clearRewardConfirmation, confirmReward, getRewardsView } from '../src/r
 import { configureReminder, openOfficialEntry, reminderStatus } from '../src/reminder.mjs';
 import { acquireFileLock } from '../src/util.mjs';
 import { readConsoleRun, recentConsoleRuns, recommendFromRuns } from './console-history.mjs';
+import { cancelRun } from '../src/runner.mjs';
 
 function settingsView({ config, revision }) {
   const ids = agentIds(config);
@@ -109,6 +110,8 @@ async function handle(action, input) {
       return probe(input.adapter);
     case 'run':
       return readConsoleRun(input.id);
+    case 'run-cancel':
+      return cancelRun(input.id);
     default:
       throw new Error('Unknown console action.');
   }

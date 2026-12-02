@@ -1,6 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-const CHANNELS = new Set(['hosts', 'dashboard', 'run', 'probe', 'reward', 'console', 'hide', 'quit']);
+const CHANNELS = new Set(['hosts', 'dashboard', 'run', 'run-cancel', 'probe', 'reward', 'console', 'hide', 'quit']);
 
 contextBridge.exposeInMainWorld('bridge', {
   invoke(channel, payload) {

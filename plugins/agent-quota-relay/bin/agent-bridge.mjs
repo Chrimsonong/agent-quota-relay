@@ -24,7 +24,7 @@ import {
   setRegistryEnabled,
 } from '../src/registry.mjs';
 import { probeAll, probeAdapter, formatStatus, runLiveProbe } from '../src/probe.mjs';
-import { runTask, readRun, isTerminal, formatRun } from '../src/runner.mjs';
+import { cancelRun, runTask, readRun, isTerminal, formatRun } from '../src/runner.mjs';
 import { REWARD_IDS, clearRewardConfirmation, confirmReward, getRewardsView } from '../src/rewards.mjs';
 import { configureReminder, getReminderSettings, openOfficialEntry, reminderStatus, runDailyReminder, showRewardToast } from '../src/reminder.mjs';
 import { latestRunId } from '../src/state.mjs';
@@ -50,6 +50,7 @@ Usage:
   agent-bridge run --task-file <file> --cwd <dir> [options]
   agent-bridge run --request-file <json> [options]
   agent-bridge run-status <run-id> [--json]
+  agent-bridge cancel <run-id>
   agent-bridge report [run-id] [--json]
   agent-bridge smoke --adapter <id> [--json]
   agent-bridge doctor [--json]
@@ -487,6 +488,12 @@ async function main() {
     case 'run-status':
       await cmdRunStatus(values, positionals.slice(1));
       break;
+    case 'cancel': {
+      const result = await cancelRun(positionals[1] || values.id);
+      if (!result) fail('Invalid or unknown run id.', 1);
+      else printJson(result);
+      break;
+    }
     case 'report':
       await cmdReport(values, positionals.slice(1));
       break;

@@ -268,6 +268,15 @@ test('qoder read mode stays read-only', (t) => {
   assert.equal(invocation.args[modeIndex + 1], 'default');
 });
 
+test('Qoder 1.1.98 uses streaming and unverified versions keep final JSON', (t) => {
+  const config = fakeAdapterConfig(t);
+  for (const [version, format] of [['1.1.98', 'stream-json'], ['1.1.99', 'json'], [undefined, 'json']]) {
+    const invocation = buildInvocation('qoder', { config, mode: 'write', model: 'Auto', cwd: process.cwd(), version });
+    assert.equal(invocation.args[invocation.args.indexOf('-o') + 1], format);
+    assert.equal(invocation.args[invocation.args.indexOf('--permission-mode') + 1], 'auto');
+  }
+});
+
 test('codebuddy read mode omits -y', (t) => {
   const config = fakeAdapterConfig(t);
   const read = buildInvocation('codebuddy', {

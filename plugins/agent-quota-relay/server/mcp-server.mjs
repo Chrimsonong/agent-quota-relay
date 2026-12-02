@@ -15,7 +15,7 @@ import {
   saveOrder,
 } from '../src/config.mjs';
 import { probeAll, runLiveProbe } from '../src/probe.mjs';
-import { formatRun, isTerminal, isValidRunId, readRun } from '../src/runner.mjs';
+import { cancelRun, formatRun, interruptedStop, isTerminal, isValidRunId, readRun } from '../src/runner.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
   acquireFileLock,
@@ -103,6 +103,16 @@ const TOOLS = [
     },
   },
   {
+    name: 'bridge_cancel',
+    description: 'Request a stop for a supported run in this host. Use bridge_wait or bridge_report to confirm the outcome and inspect workspace changes before retrying.',
+    inputSchema: {
+      type: 'object',
+      required: ['run_id'],
+      properties: { run_id: RUN_ID },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'bridge_report',
     description: 'Read the full evidence bundle for a run: attempts, verification output, changed files, cost, logs and final report.',
     inputSchema: {
@@ -153,6 +163,8 @@ function summarizeRun(run) {
     cwd: run.request?.cwd,
     created_at: run.createdAt,
     finished_at: run.finishedAt,
+    progress: run.progress ?? null,
+    stop: run.stop ?? null,
     winner: run.result ? { adapter: run.result.adapter, model: run.result.model } : null,
     ...(run.request?.stage ? { stage: run.request.stage } : {}),
     error: run.error ? { kind: run.error.kind, message: truncate(run.error.message, 1600) } : null,
@@ -166,9 +178,11 @@ function summarizeRun(run) {
       error: a.error ? { kind: a.error.kind, message: truncate(a.error.message, 900) } : null,
       verify: (a.verify || []).map((v) => ({ command: v.command, ok: v.ok, code: v.code })),
       changed_files: a.evidence?.changedFiles || [],
+      candidate_report_available: a.status === 'failed' && typeof a.result?.text === 'string' && !!a.result.text.trim(),
       report: truncate(a.result?.text || '', 2500),
     })),
     changed_files: run.evidence?.summary?.changedFiles || run.result?.changedFiles || [],
+    changed_during_run: run.evidence?.summary?.changedDuringRun || [],
     push_detected: !!run.evidence?.summary?.pushDetected,
     logs: path.join(BRIDGE_HOME, 'logs', run.id),
     run_file: path.join(RUNS_DIR, run.id, 'run.json'),
@@ -235,7 +249,7 @@ async function startRun(args) {
   };
   const { requestFile, runFile, logDir } = bridgePaths(id);
   const createdAt = nowIso();
-  const starting = { id, request, status: 'starting', createdAt, updatedAt: createdAt, attempts: [] };
+  const starting = { id, request, status: 'starting', controlVersion: 1, createdAt, updatedAt: createdAt, attempts: [] };
   await writeJson(requestFile, request);
   await writeJson(runFile, starting);
 
@@ -247,6 +261,8 @@ async function startRun(args) {
     await writeJson(runFile, {
       ...run,
       status: booting ? 'failed' : 'interrupted',
+      progress: null,
+      stop: interruptedStop(run),
       finishedAt,
       updatedAt: finishedAt,
       error: {
@@ -287,7 +303,7 @@ async function startRun(args) {
   return textResult({
     ...summarizeRun(waited || starting),
     report: runText(waited || starting),
-  }, waited?.status === 'failed');
+  }, ['failed', 'cancelled'].includes(waited?.status));
 }
 
 async function statusTool(args) {
@@ -382,10 +398,16 @@ async function callTool(name, args) {
       if (!isValidRunId(args.run_id)) return textResult('Invalid run_id.', true);
       const run = await waitForRun(args.run_id, args.wait_seconds ?? 30);
       if (!run) return textResult(`Run not found: ${args.run_id}`, true);
-      return textResult({ ...summarizeRun(run), report: runText(run) }, isTerminal(run) && run.status === 'failed');
+      return textResult({ ...summarizeRun(run), report: runText(run) }, ['failed', 'cancelled'].includes(run.status));
     }
     case 'bridge_report':
       return reportTool(args || {});
+    case 'bridge_cancel': {
+      if (!isValidRunId(args?.run_id)) return textResult('Invalid run_id.', true);
+      const result = await cancelRun(args.run_id);
+      if (!result) return textResult(`Run not found: ${args.run_id}`, true);
+      return textResult(result);
+    }
     case 'bridge_agents':
       return agentsTool(args || {});
     case 'bridge_config':

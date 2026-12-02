@@ -130,6 +130,13 @@ the agent's reply is recorded and fails the run with `error.kind=needs_access`.
 - Write / review:
   `qoderclicn.exe -p --permission-mode <auto|default> -o json -w <cwd> -m <model>`
   with the prompt on stdin.
+- Relay uses `-o stream-json` for delegated runs when preflight identifies the
+  validated version `1.1.98`. Other versions and standalone probes keep final JSON.
+  Streamed actions drive progress labels. Terminal status, exit code, permission
+  evidence and independent verification still determine the run outcome.
+- For a small scoped write task, pass `timeout_sec: 300` on the individual run.
+  Ask Qoder to run the focused `verify` commands, then hand the broader suite
+  to the controller after the focused checks and diff review.
 - Read-only: `--permission-mode default`. Writing: `--permission-mode auto`.
 - Result JSON: `type=result`, `is_error`, `result`, `total_credits`,
   `session_id`. Credits are the cost signal.

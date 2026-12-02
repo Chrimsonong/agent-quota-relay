@@ -15,6 +15,7 @@ import { runAcp } from './acp-client.mjs';
 import { parseBridgeResult } from './cli-result.mjs';
 import { parseResetAt } from './state.mjs';
 import { addDirArgsForAdapter, denialsFromText, mergeDenials, normalizeDenials } from './access.mjs';
+import { createQoderProgress } from './qoder-progress.mjs';
 
 export const SMOKE_PROMPT = 'Reply with exactly OK and nothing else. Do not run commands, do not use tools, do not modify any files.';
 
@@ -83,19 +84,43 @@ function withDenials(result, text = '') {
   return result;
 }
 
-function parseQoder({ id, model, mode, code, timedOut, durationMs, stdout, stderr }) {
-  const objects = parseJsonLoose(stdout);
-  const r = findLast(objects, (o) => o.type === 'result') || findLast(objects, (o) => o.result !== undefined);
+function parseQoderStream(stdout) {
+  return stdout.split(/\r?\n/).flatMap((line) => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  });
+}
+
+function qoderStreamError(events) {
+  const event = findLast(events, (item) => item?.type === 'error');
+  const message = event?.error?.message ?? event?.message ?? event?.error;
+  return typeof message === 'string' ? truncate(message, 1600) : '';
+}
+
+function parseQoder({ id, model, mode, code, timedOut, durationMs, stdout, stderr, qoderStream, qoderEvents }) {
+  const objects = qoderStream ? qoderEvents ?? parseQoderStream(stdout) : parseJsonLoose(stdout);
+  const r = findLast(objects, (o) => o?.type === 'result')
+    || (!qoderStream && findLast(objects, (o) => o.result !== undefined));
+  const diagnostics = qoderStream ? qoderStreamError(objects) : '';
+  const transportError = qoderStream && (timedOut
+    ? { kind: 'timeout', message: 'Qoder exceeded its execution deadline. Inspect the attempt logs and workspace evidence.' }
+    : stdout.startsWith('[output truncated]\n')
+      ? { kind: 'task', message: 'Qoder stream exceeded the output limit; the full permission evidence is unavailable.' }
+      : null);
   if (!r) {
     return resultBase({
       id, model, mode, code, timedOut, durationMs,
-      error: classifyError({ code, timedOut, stdout, stderr, text: stdout.slice(-4000) }),
+      error: transportError || classifyError({
+        code, timedOut, stderr, stdout: qoderStream ? '' : stdout,
+        text: qoderStream ? diagnostics : stdout.slice(-4000),
+      }),
+      meta: qoderStream ? { outputFormat: 'stream-json' } : {},
     });
   }
   const text = typeof r.result === 'string' ? r.result : '';
   const subtype = r.subtype || null;
   // A result emitted just before a kill must not count as success.
-  const ok = !timedOut && code === 0 && r.is_error !== true && (subtype == null || subtype === 'success');
+  const ok = !transportError && !timedOut && code === 0 && r.is_error !== true && (subtype == null || subtype === 'success')
+    && (!qoderStream || (subtype === 'success' && r.is_error === false && Array.isArray(r.permission_denials)));
   const credits = firstFinite(
     r.total_credits,
     r.total_cost_usd === 0 ? null : null,
@@ -108,8 +133,8 @@ function parseQoder({ id, model, mode, code, timedOut, durationMs, stdout, stder
     cacheWriteTokens: firstFinite(r.usage?.cache_creation_input_tokens),
     contextUsageRatio: firstFinite(r.usage?.context_usage_ratio),
   };
-  const error = ok ? null : classifyError({
-    code, timedOut, stdout, stderr, text: `${subtype || ''}\n${text}`,
+  const error = ok ? null : transportError || classifyError({
+    code, timedOut, stdout: qoderStream ? '' : stdout, stderr, text: `${subtype || ''}\n${text}\n${diagnostics}`,
   });
   return resultBase({
     id, model, mode, code, timedOut, durationMs,
@@ -123,6 +148,7 @@ function parseQoder({ id, model, mode, code, timedOut, durationMs, stdout, stder
       stopReason: r.stop_reason || null,
       permissionDenials: Array.isArray(r.permission_denials) ? r.permission_denials : [],
       fastModeState: r.fast_mode_state || null,
+      ...(qoderStream ? { outputFormat: 'stream-json' } : {}),
     },
   });
 }
@@ -485,8 +511,8 @@ export const ADAPTERS = {
     label: 'Qoder CN CLI',
     stdin: true,
     workspace: { addDir: 'repeat', grants: 'session' },
-    buildArgs({ mode, model, cwd }) {
-      const args = ['-p', '--permission-mode', mode === 'read' ? 'default' : 'auto', '-o', 'json', '-w', cwd];
+    buildArgs({ mode, model, cwd, qoderStream }) {
+      const args = ['-p', '--permission-mode', mode === 'read' ? 'default' : 'auto', '-o', qoderStream ? 'stream-json' : 'json', '-w', cwd];
       if (model) args.push('-m', model);
       return args;
     },
@@ -732,7 +758,7 @@ export function adapterIds(config = DEFAULT_CONFIG) {
   return agentIds(config);
 }
 
-export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFile, readRoots = [] }) {
+export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFile, readRoots = [], version }) {
   const adapter = getAgentAdapter(id, config);
   const cfg = config.adapters?.[id];
   if (!adapter || !cfg) return { resolved: { available: false, reason: 'unknown agent' }, error: { kind: 'env', message: 'unknown agent' } };
@@ -742,6 +768,8 @@ export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFil
   }
   const transport = cfg.transport === 'acp' ? 'acp' : 'cli';
   const customCommand = Array.isArray(cfg.command) && cfg.command.length > 0;
+  // Only enable the wire format for the Qoder version validated on both run modes.
+  const qoderStream = id === 'qoder' && transport === 'cli' && version === '1.1.98';
   // Extra read roots are injected before the adapter's own positional prompt,
   // which is where CodeBuddy and Copilot require variadic permission flags.
   const addDirArgs = transport === 'cli' ? addDirArgsForAdapter(adapter, readRoots) : [];
@@ -750,12 +778,15 @@ export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFil
     : [
       ...resolved.prefixArgs,
       ...addDirArgs,
-      ...adapter.buildArgs({ mode, model, cwd, prompt, usageFile, config }),
+      ...adapter.buildArgs({ mode, model, cwd, prompt, usageFile, config, qoderStream }),
     ];
-  return { adapter, resolved, args, transport, agentConfig: cfg };
+  return { adapter, resolved, args, transport, agentConfig: cfg, qoderStream };
 }
 
-export async function executeInvocation(invocation, { cwd, prompt, stdin, model, mode, usageFile, timeoutMs, maxOutputBytes, allowPermissions = true, readRoots = [] }) {
+export async function executeInvocation(invocation, {
+  cwd, prompt, stdin, model, mode, usageFile, timeoutMs, maxOutputBytes,
+  allowPermissions = true, readRoots = [], signal, onActivity, verify,
+}) {
   if (invocation.transport === 'acp') {
     const { proc, outcome } = await runAcp({
       resolved: invocation.resolved,
@@ -768,6 +799,8 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
       maxOutputBytes,
       allowPermissions,
       readRoots,
+      signal,
+      onActivity,
       acpOptions: invocation.agentConfig?.acp || {},
     });
     const rejected = Number(outcome.meta?.permissions?.rejected || 0);
@@ -794,6 +827,11 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
   }
 
   const startedAt = Date.now();
+  let lastAgentActivity;
+  const onStdout = invocation.qoderStream ? createQoderProgress((activity) => {
+    lastAgentActivity = activity;
+    onActivity?.(activity);
+  }, verify) : undefined;
   const proc = await runProcess({
     command: invocation.resolved.command,
     args: invocation.args,
@@ -801,7 +839,11 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
     stdin,
     timeoutMs,
     maxOutputBytes,
+    signal,
+    onActivity: invocation.qoderStream ? undefined : onActivity,
+    onStdout,
   });
+  const qoderEvents = invocation.qoderStream ? parseQoderStream(proc.stdout) : undefined;
   const result = await parseInvocationOutput(invocation.adapter.id, {
     model,
     mode,
@@ -812,8 +854,24 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
     stderr: proc.stderr,
     spawnError: proc.spawnError,
     implementation: invocation.adapter,
+    qoderStream: invocation.qoderStream,
+    qoderEvents,
     usageFile,
   });
+  if (qoderEvents) {
+    // Keep the previous scope of the Qoder attempt log. The transcript may
+    // contain file contents, prompts and shell commands from intermediate tools.
+    const records = [];
+    if (lastAgentActivity) {
+      records.push({ type: 'relay_progress', lastAgentActivity });
+      result.meta.lastAgentActivity = lastAgentActivity;
+    }
+    const error = qoderStreamError(qoderEvents);
+    if (error) records.push({ type: 'error', message: error });
+    const final = findLast(qoderEvents, (event) => event?.type === 'result');
+    if (final) records.push(final);
+    proc.stdout = records.map((event) => JSON.stringify(event)).join('\n');
+  }
   return { proc, result };
 }
 

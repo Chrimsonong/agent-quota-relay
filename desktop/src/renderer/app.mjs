@@ -17,7 +17,10 @@ const STATUS_TEXT = {
 const ERROR_TEXT = {
   auth: '登录', env: '运行环境', quota: '额度', timeout: '超时', verify: '验收',
   task: '执行失败', policy: '权限限制', transient: '临时故障', input: '输入', busy: '正忙',
+  permission_denied: '权限拒绝', cancelled: '已停止', stop_unconfirmed: '停止未确认', workspace_recovery: '工作区待检查',
 };
+const PHASE_TEXT = { preflight: '准备', execution: '执行', verification: '验收', evidence: '保存现场' };
+const AGENT_ACTIVITY = { reading: '读取资料', editing: '修改文件', checking: '运行指定检查', command: '执行命令', replying: '生成回复' };
 const MODE_LABEL = { write: '写', read: '只读' };
 
 /* ---------------------------------------------------------------- DOM refs */
@@ -371,6 +374,7 @@ function runRow(run) {
   } else if (run.model) {
     what.append(el('small', '', ` · ${run.model}`));
   }
+  if (run.hasCandidateReport) what.append(el('small', '', ' · 有报告'));
 
   row.append(what, el('span', 'when', relTime(run.updatedAt)));
   row.addEventListener('click', () => openRun(run.id));
@@ -665,7 +669,7 @@ function showProbeResults(results) {
 
 /* ------------------------------------------------------------------ runs */
 
-function renderRunDetail(detail) {
+function renderRunDetail(detail, stopRun) {
   const passed = detail?.verification?.passed ?? 0;
   const total = detail?.verification?.total ?? 0;
   const summary = el('p', 'dialog-summary');
@@ -679,7 +683,26 @@ function renderRunDetail(detail) {
   if (detail?.model) bits.push(detail.model);
   if (Number.isFinite(detail?.durationMs)) bits.push(`${detail.durationMs}ms`);
   if (detail?.updatedAt) bits.push(relTime(detail.updatedAt));
+  if (detail?.progress) {
+    const { phase, lastActivityAt, deadlineAt, agentActivity } = detail.progress;
+    bits.push(PHASE_TEXT[phase]);
+    if (Object.hasOwn(AGENT_ACTIVITY, agentActivity)) bits.push(`最近动作 ${AGENT_ACTIVITY[agentActivity]}`);
+    if (lastActivityAt) bits.push(`最后输出 ${new Date(lastActivityAt).toLocaleTimeString('zh-CN')}`);
+    if (deadlineAt) bits.push(`距时限 ${Math.max(0, Math.ceil((Date.parse(deadlineAt) - Date.now()) / 1000))} 秒`);
+  }
   meta.textContent = bits.join(' · ') || '—';
+  const controls = [summary, meta];
+  if (detail?.stopState === 'requested') controls.push(el('p', 'dialog-hint', '正在停止 · 等待进程退出'));
+  if (detail?.stopState === 'unconfirmed') controls.push(el('p', 'dialog-error', '停止未确认 · 请检查进程和工作区'));
+  if (detail?.stopState === 'confirmed' && Number.isInteger(detail.changedDuringRunCount)) {
+    controls.push(el('p', 'dialog-hint', `已停止 · ${detail.changedDuringRunCount} 个文件在运行期间发生变化`));
+  }
+  if (detail?.canCancel) {
+    const stop = el('button', 'btn secondary', '停止运行');
+    stop.type = 'button';
+    stop.addEventListener('click', () => stopRun(stop));
+    controls.push(stop);
+  }
 
   const list = el('div', 'attempt-list');
   const attempts = Array.isArray(detail?.attempts) ? detail.attempts : [];
@@ -698,24 +721,56 @@ function renderRunDetail(detail) {
     if (attempt.verification) parts.push(`验收 ${attempt.verification.passed}/${attempt.verification.total}`);
     if (attempt.errorKind) parts.push(errText(attempt.errorKind));
     item.append(el('div', 'attempt-meta', parts.join(' · ') || '—'));
+    if (attempt.candidateReport) {
+      const report = el('details', 'run-candidate');
+      report.append(el('summary', '', '查看报告 · 待复核'), el('pre', 'candidate-report', attempt.candidateReport));
+      item.append(report);
+    }
     list.append(item);
   }
 
-  dialogBody.replaceChildren(summary, meta, list);
+  dialogBody.replaceChildren(...controls, list);
 }
 
 async function openRun(runId) {
-  if (!state.host || !runId) return;
+  if (!state.host || !runId || dialog.open) return;
+  const hostId = state.host.id;
   dialogSub.textContent = runId;
   dialogBody.replaceChildren(el('p', 'dialog-hint', '正在读取运行详情…'));
-  if (!dialog.open) dialog.showModal();
-  try {
-    const result = await invoke('run', { hostId: state.host.id, runId });
-    if (!result.ok) throw result.error || { message: '读取运行详情失败。' };
-    renderRunDetail(result.data);
-  } catch (error) {
-    dialogBody.replaceChildren(el('p', 'dialog-error', error?.message || '无法读取运行详情。'));
+  dialog.showModal();
+  let timer;
+  let closed = false;
+  dialog.addEventListener('close', () => { closed = true; clearTimeout(timer); }, { once: true });
+  const active = () => !closed && dialog.open && state.host?.id === hostId;
+
+  async function stopRun(button) {
+    clearTimeout(timer);
+    button.disabled = true;
+    try {
+      const result = await invoke('run-cancel', { hostId, runId });
+      if (!result.ok) throw result.error;
+      await refresh();
+    } catch (error) {
+      if (active()) {
+        showToast(error?.message || '无法提交停止请求。');
+        timer = setTimeout(refresh, 3000);
+      }
+      button.disabled = false;
+    }
   }
+  async function refresh() {
+    if (!active()) return;
+    try {
+      const result = await invoke('run', { hostId, runId });
+      if (!result.ok) throw result.error;
+      if (!active()) return;
+      renderRunDetail(result.data, stopRun);
+      if (['starting', 'running'].includes(result.data.status)) timer = setTimeout(refresh, 3000);
+    } catch (error) {
+      if (active()) dialogBody.replaceChildren(el('p', 'dialog-error', error?.message || '无法读取运行详情。'));
+    }
+  }
+  await refresh();
 }
 
 /* --------------------------------------------------------------- rewards */

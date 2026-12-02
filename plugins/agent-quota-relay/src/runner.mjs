@@ -27,6 +27,7 @@ import {
   newId,
   nowIso,
   readJson,
+  readJsonSync,
   runCommandCapture,
   runProcess,
   sha256,
@@ -34,7 +35,7 @@ import {
   writeJson,
 } from './util.mjs';
 import { RUN_LOCK, RUNS_DIR } from './config.mjs';
-import { acquireWorkspaceWriteLock, workspaceStateConflict } from './workspace-lock.mjs';
+import { acquireWorkspaceWriteLock, workspaceRecoveryPath, workspaceStateConflict } from './workspace-lock.mjs';
 import { checkStageBaseline, normalizeStage } from './stage.mjs';
 import {
   canGrantReadRoots,
@@ -45,6 +46,7 @@ import {
   normalizeReadRoots,
   parseNeedsAccess,
 } from './access.mjs';
+import { monitorRun, readProgress, requestStop, stopRequestedAt } from './run-control.mjs';
 
 const MAX_INLINE_TEXT = 20_000;
 const MAX_VERIFY_TEXT = 12_000;
@@ -62,7 +64,7 @@ function clip(text, max = MAX_INLINE_TEXT) {
   return truncate(typeof text === 'string' ? text : '', max);
 }
 
-function buildPrompt({ request, mode, verify, priorFailures, readRoots = [] }) {
+function buildPrompt({ request, mode, verify, priorFailures, adapter, readRoots = [] }) {
   const lines = [];
   lines.push('You are a coding worker delegated by the controlling agent. It owns the plan, the review and the final decision.');
   lines.push('## Access');
@@ -89,7 +91,11 @@ function buildPrompt({ request, mode, verify, priorFailures, readRoots = [] }) {
   if (mode === 'read') {
     lines.push('- This is a READ-ONLY review. Do not modify, create, or delete any file. Report findings only.');
   } else {
-    lines.push('- Implement the change, then run the verification commands below yourself.');
+    if (adapter === 'qoder') {
+      lines.push('- Run only the exact verification commands listed below after making the change, then immediately submit the final report. The controller handles wider CI and full-suite tests.');
+    } else {
+      lines.push('- Implement the change, then run the verification commands below yourself.');
+    }
     if (request.stage) {
       lines.push('- Leave Git HEAD and the current branch unchanged. Leave the edits for the controller to review and commit.');
       lines.push('- Record any external effects and what the next stage needs to know.');
@@ -252,9 +258,10 @@ async function writeLog(file, content) {
   await fsp.writeFile(file, content ?? '', 'utf8');
 }
 
-async function runVerification({ commands, cwd, logDir, attemptIndex, timeoutSec, run }) {
+async function runVerification({ commands, cwd, logDir, attemptIndex, timeoutSec, run, control }) {
   const results = [];
   for (let i = 0; i < commands.length; i += 1) {
+    if (control.check() || results.at(-1)?.stopConfirmed === false) break;
     const command = commands[i];
     if (DANGEROUS_VERIFY_RE.test(command)) {
       results.push({
@@ -269,15 +276,20 @@ async function runVerification({ commands, cwd, logDir, attemptIndex, timeoutSec
       continue;
     }
     const startedAt = Date.now();
+    const timeoutMs = Math.max(10, Number(timeoutSec) || 300) * 1000;
+    control.phase('verification', timeoutMs);
     const result = await runCommandCapture(command, {
       cwd,
-      timeoutMs: Math.max(10, Number(timeoutSec) || 300) * 1000,
+      timeoutMs,
+      signal: control.signal,
+      onActivity: control.activity,
     });
     const entry = {
       command,
-      ok: result.code === 0 && !result.timedOut,
+      ok: result.code === 0 && !result.timedOut && !control.signal.aborted,
       code: result.code,
       timedOut: !!result.timedOut,
+      stopConfirmed: result.stopConfirmed,
       durationMs: Date.now() - startedAt,
       stdout: clip(result.stdout, MAX_VERIFY_TEXT),
       stderr: clip(result.stderr, MAX_VERIFY_TEXT),
@@ -314,6 +326,8 @@ async function markStaleRuns() {
     const file = path.join(RUNS_DIR, dir, 'run.json');
     const run = await readJson(file, null);
     if (!run || run.status !== 'running') continue;
+    const stop = interruptedStop(run);
+    if (stop) run.stop = stop;
     run.status = 'interrupted';
     run.error = { kind: 'interrupted', message: 'Bridge process stopped before this run completed.' };
     run.finishedAt = nowIso();
@@ -375,6 +389,7 @@ export async function runTask(input, { onUpdate } = {}) {
   const run = {
     id: request.id,
     status: 'running',
+    controlVersion: 1,
     createdAt: nowIso(),
     updatedAt: nowIso(),
     finishedAt: null,
@@ -442,9 +457,15 @@ export async function runTask(input, { onUpdate } = {}) {
 
   let releaseHost = null;
   let releaseWorkspace = null;
+  let recoveryFile = null;
+  let ownsRecoveryFile = false;
+  let processMayBeRunning = false;
+  const control = monitorRun(paths.runDir);
   try {
     releaseHost = await acquireFileLock(RUN_LOCK, { timeoutMs: 10_000, label: 'agent-bridge run' });
   } catch (error) {
+    control.close();
+    if (control.check()) return await finishStopped();
     run.status = 'failed';
     run.error = { kind: 'busy', message: String(error?.message ?? error) };
     await writeJson(paths.runFile, run);
@@ -452,6 +473,7 @@ export async function runTask(input, { onUpdate } = {}) {
   }
 
   try {
+    if (control.check()) return await finishStopped();
     // Write runs are serialized per workspace across hosts that share the
     // directory but use different AGENT_BRIDGE_HOME values. Read runs are not
     // affected because they do not modify the workspace.
@@ -473,10 +495,16 @@ export async function runTask(input, { onUpdate } = {}) {
         await writeJson(paths.runFile, run);
         return run;
       }
+      recoveryFile = workspaceRecoveryPath(request.cwd);
+      if (fs.existsSync(recoveryFile)) {
+        return await finishStageError('workspace_recovery', new Error(
+          `Verify the previous process tree and inspect the workspace before clearing ${recoveryFile}.`));
+      }
     }
     await markStaleRuns();
     await writeJson(paths.runFile, run);
     setLastRunId(run.id);
+    control.phase('preflight');
 
     try {
       request.stage = normalizeStage(input.stage);
@@ -507,6 +535,7 @@ export async function runTask(input, { onUpdate } = {}) {
 
     // Preflight is deliberately sequential: probe functions update the shared state file.
     for (const id of request.order) {
+      if (control.check()) return await finishStopped();
       const cfg = config.adapters?.[id];
       if (request.mode === 'read' && cfg?.capabilities?.read === false) {
         run.skipped.push({ adapter: id, reason: 'read mode: this agent does not support read tasks' });
@@ -573,6 +602,7 @@ export async function runTask(input, { onUpdate } = {}) {
     run.updatedAt = nowIso();
     await writeJson(paths.runFile, run);
 
+    if (control.check()) return await finishStopped();
     if (candidates.length === 0) {
       run.status = 'failed';
       run.error = { kind: 'no_adapter', message: 'No adapter is currently usable. Inspect skipped reasons and run status --live.' };
@@ -590,6 +620,7 @@ export async function runTask(input, { onUpdate } = {}) {
       if (stopAll) break;
       const adapter = getAgentAdapter(id, config);
       const adapterConfig = config.adapters?.[id] || {};
+      const version = run.preflight.find((entry) => entry.adapter === id)?.version;
       const modelList = request.model
         ? [request.model]
         : (adapterConfig.models?.[request.mode] || adapterConfig.models?.write || [adapter.smokeModel]).filter(Boolean);
@@ -609,6 +640,7 @@ export async function runTask(input, { onUpdate } = {}) {
           mode: request.mode,
           verify: request.verify,
           priorFailures,
+          adapter: id,
           readRoots,
         });
         const promptFile = path.join(paths.logDir, `prompt-attempt-${attemptIndex + 1}.md`);
@@ -646,16 +678,27 @@ export async function runTask(input, { onUpdate } = {}) {
           prompt,
           usageFile,
           readRoots,
+          version,
         });
 
         let result;
         let launched = false;
+        if (control.check()) {
+          run.attempts.pop();
+          return await finishStopped();
+        }
         if (invocation.error) {
           result = {
             adapter: id, model, mode: request.mode, ok: false, code: null, timedOut: false,
             durationMs: 0, sessionId: null, text: '', cost: {}, usage: {}, error: invocation.error, meta: {},
           };
         } else {
+          if (recoveryFile && !ownsRecoveryFile) {
+            fs.writeFileSync(recoveryFile, JSON.stringify({ runId: run.id, at: nowIso() }), { flag: 'wx' });
+            ownsRecoveryFile = true;
+          }
+          control.phase('execution', request.timeoutSec * 1000);
+          processMayBeRunning = true;
           const { proc, result: invocationResult } = await executeInvocation(invocation, {
             cwd: request.cwd,
             prompt,
@@ -666,7 +709,11 @@ export async function runTask(input, { onUpdate } = {}) {
             timeoutMs: request.timeoutSec * 1000,
             maxOutputBytes: config.policy.maxOutputBytes || 8 * 1024 * 1024,
             readRoots,
+            signal: control.signal,
+            onActivity: control.activity,
+            verify: request.verify,
           });
+          processMayBeRunning = proc.stopConfirmed === false;
           // A spawn failure means the CLI never started, so it is not a
           // launched attempt and may still fall back to another adapter.
           launched = !proc.spawnError;
@@ -712,7 +759,8 @@ export async function runTask(input, { onUpdate } = {}) {
           result.error = { kind: 'task', message: 'Adapter returned an empty review response.' };
         }
 
-        if (result.ok && request.mode === 'write' && request.verify.length > 0) {
+        if (result.ok && !control.check() && !processMayBeRunning && request.mode === 'write' && request.verify.length > 0) {
+          processMayBeRunning = true;
           attempt.verify = await runVerification({
             commands: request.verify,
             cwd: request.cwd,
@@ -720,7 +768,9 @@ export async function runTask(input, { onUpdate } = {}) {
             attemptIndex: attempt.index,
             timeoutSec: config.policy.verifyTimeoutSec,
             run,
+            control,
           });
+          processMayBeRunning = attempt.verify.some((check) => check.stopConfirmed === false);
           const failed = verificationFailed(attempt.verify);
           if (failed.length > 0) {
             result.ok = false;
@@ -732,6 +782,7 @@ export async function runTask(input, { onUpdate } = {}) {
         }
 
         // Capture again after verification in case it changed the checkout.
+        control.phase('evidence');
         const attemptAfter = await captureEvidence(request.cwd);
         const evidence = compareEvidence(attemptBefore, attemptAfter);
         if (request.stage && (attemptAfter.head !== request.stage.baseline || evidence.branchChanged)) {
@@ -739,7 +790,12 @@ export async function runTask(input, { onUpdate } = {}) {
           result.error = { kind: 'policy', message: 'The stage changed HEAD or the current branch. Inspect the checkout before retrying.' };
           stopAll = true;
         }
-        if (result.ok && evidence.pushDetected && config.policy.noPush !== false) {
+        if (processMayBeRunning || control.check()) {
+          result.ok = false;
+          result.error = stopError();
+          stopAll = true;
+        }
+        if (evidence.pushDetected && config.policy.noPush !== false) {
           result.ok = false;
           result.error = {
             kind: 'policy',
@@ -811,7 +867,7 @@ export async function runTask(input, { onUpdate } = {}) {
           stopAll = true;
           break;
         }
-        if (evidence.pushDetected) {
+        if (evidence.pushDetected || processMayBeRunning || control.check()) {
           stopAll = true;
           break;
         }
@@ -833,7 +889,9 @@ export async function runTask(input, { onUpdate } = {}) {
     run.evidence.summary = compareEvidence(run.evidence.before, run.evidence.after);
     run.finishedAt = nowIso();
     const success = run.attempts.find((a) => a.status === 'ok');
-    if (success) {
+    if (!run.evidence.summary.pushDetected && (processMayBeRunning || (!success && control.check()))) {
+      return await finishStopped();
+    } else if (success) {
       run.status = 'succeeded';
       run.result = {
         adapter: success.adapter,
@@ -873,6 +931,7 @@ export async function runTask(input, { onUpdate } = {}) {
     if (typeof onUpdate === 'function') onUpdate(run);
     return run;
   } catch (error) {
+    if (processMayBeRunning || control.check()) return await finishStopped();
     run.status = 'failed';
     run.error = { kind: 'internal', message: String(error?.stack || error) };
     run.finishedAt = nowIso();
@@ -881,10 +940,39 @@ export async function runTask(input, { onUpdate } = {}) {
     await writeJson(paths.runFile, run);
     return run;
   } finally {
+    control.close();
+    if (ownsRecoveryFile && !processMayBeRunning) {
+      try { fs.rmSync(recoveryFile, { force: true }); } catch { /* keep recovery protection on removal failure */ }
+    }
     if (releaseWorkspace) {
       try { await releaseWorkspace(); } catch { /* release failure must not mask the run result */ }
     }
     if (releaseHost) releaseHost();
+  }
+
+  function stopError() {
+    return processMayBeRunning
+      ? { kind: 'stop_unconfirmed', message: 'Process tree exit could not be confirmed. Inspect the workspace before resuming.' }
+      : { kind: 'cancelled', message: 'Stopped at the controller’s request. Review existing changes before handing off.' };
+  }
+
+  async function finishStopped() {
+    const requestedAt = control.check();
+    if (run.evidence.before && !run.evidence.summary) {
+      try {
+        run.evidence.after = await captureEvidence(request.cwd);
+        run.evidence.summary = compareEvidence(run.evidence.before, run.evidence.after);
+      } catch { /* a failed snapshot cannot confirm the workspace is clean */ }
+    }
+    run.status = processMayBeRunning ? 'failed' : 'cancelled';
+    run.error = stopError();
+    run.stop = { requestedAt, state: processMayBeRunning ? 'unconfirmed' : 'confirmed' };
+    if (processMayBeRunning && ownsRecoveryFile) run.stop.recoveryFile = recoveryFile;
+    run.finishedAt = run.updatedAt = nowIso();
+    delete run._onUpdate;
+    await writeJson(paths.runFile, run);
+    if (typeof onUpdate === 'function') onUpdate(run);
+    return run;
   }
 
   async function finishStageError(kind, error) {
@@ -900,17 +988,66 @@ export async function runTask(input, { onUpdate } = {}) {
 export async function readRun(id) {
   if (!isValidRunId(id)) return null;
   const paths = bridgePaths(id);
-  return readJson(paths.runFile, null);
+  const run = await readJson(paths.runFile, null);
+  if (run?.controlVersion === 1 && !isTerminal(run)) {
+    const requestedAt = stopRequestedAt(paths.runDir);
+    run.progress = readProgress(paths.runDir);
+    run.stop = requestedAt ? { requestedAt, state: 'requested' } : null;
+  }
+  return run;
+}
+
+export function interruptedStop(run) {
+  if (run.controlVersion !== 1 || !isValidRunId(run.id)) return null;
+  const requestedAt = stopRequestedAt(bridgePaths(run.id).runDir);
+  let recoveryFile;
+  if (run.request?.mode === 'write') {
+    try {
+      const candidate = workspaceRecoveryPath(run.request.cwd);
+      if (readJsonSync(candidate)?.runId === run.id) recoveryFile = candidate;
+    } catch { /* the workspace can have moved since this run was started */ }
+  }
+  return requestedAt || recoveryFile ? {
+    requestedAt, state: 'unconfirmed', ...(recoveryFile ? { recoveryFile } : {}),
+  } : null;
 }
 
 export function isTerminal(run) {
-  return run && ['succeeded', 'failed', 'interrupted'].includes(run.status);
+  return run && ['succeeded', 'failed', 'interrupted', 'cancelled'].includes(run.status);
+}
+
+export async function cancelRun(id) {
+  if (!isValidRunId(id)) return null;
+  const { runDir, runFile } = bridgePaths(id);
+  let run;
+  try {
+    if (!fs.lstatSync(runDir).isDirectory() || !fs.lstatSync(runFile).isFile()) return null;
+    run = await readRun(id);
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!run) return null;
+  if (isTerminal(run) || run.controlVersion !== 1) {
+    return { id, status: run.status, requested: false, supported: run.controlVersion === 1 };
+  }
+  const requestedAt = requestStop(runDir);
+  return { id, status: run.status, requested: true, supported: true, requestedAt };
 }
 
 export function formatRun(run) {
   if (!run) return 'No run found.';
   const lines = [];
   lines.push(`Agent Bridge run ${run.id} - ${run.status}`);
+  if (run.stop?.state === 'requested') lines.push('Stop requested; waiting for process exit.');
+  if (run.stop?.state === 'unconfirmed') lines.push('Process tree exit could not be confirmed.');
+  if (run.stop?.recoveryFile) lines.push(`Workspace recovery marker: ${run.stop.recoveryFile}`);
+  if (run.progress) {
+    lines.push(`Phase: ${run.progress.phase}`);
+    if (run.progress.agentActivity) lines.push(`Latest agent activity: ${run.progress.agentActivity}`);
+    if (run.progress.lastActivityAt) lines.push(`Last output: ${run.progress.lastActivityAt}`);
+    if (run.progress.deadlineAt) lines.push(`Phase deadline: ${run.progress.deadlineAt}`);
+  }
   if (run.diagnostics) {
     const diagnostics = run.diagnostics;
     const denials = normalizeDenials(diagnostics.permissionDenials);

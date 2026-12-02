@@ -462,8 +462,9 @@ opencodego/glm-5.3#high
 1. `bridge_agents`：查有哪些 Agent、连接方式、能力和模型。
 2. `bridge_status`：查安装、登录、冷却和近期额度错误。
 3. `bridge_run`：派任务。写任务必须带 `verify` 验收命令。
-4. `bridge_wait`：任务还没结束时等待。
+4. `bridge_wait`：等待任务，查看当前阶段、最近一次输出和阶段时限。
 5. `bridge_report`：看尝试、改动文件、验收输出、错误和日志。
+6. `bridge_cancel`：按 `run_id` 请求停止。也可在运行详情中点击「停止运行」，或执行 `agent-bridge cancel <run-id>`。
 
 写任务的成功条件不是 Agent 说“我做完了”，而是：
 
@@ -488,6 +489,12 @@ opencodego/glm-5.3#high
 - **logs**：执行 Agent 的输出日志。
 
 如果失败，不要直接让另一个 Agent 重做。先看 `bridge_report` 里的改动和错误，确认现场，再决定是否继续。
+
+对改动范围明确的 Qoder CN 小型写任务，单次传入 `timeout_sec: 300`，并在 `verify` 中列出聚焦检查。Qoder 跑完这些检查即提交报告，Relay 独立复跑，完整 CI 由主控在审查改动后执行。预检识别到已验证的 Qoder CN `1.1.98` 时，运行详情还会显示最近的读取、修改或检查动作。
+
+失败的尝试可能留有报告。控制台在运行详情中将它标为「待复核」，主控可在 `bridge_report` 中查看原有运行状态、报告和验收结果。
+
+提交停止请求后，用 `bridge_wait` 或运行详情确认结果。确认停止后，先检查本轮改动，再决定如何接续。如果进程树退出尚未确认，更新后的主控会拒绝向同一个工作区派发写任务。先独立核实进程已经退出并检查工作区，再移除报告 `stop.recoveryFile` 指向的恢复标记。若 worker 异常退出，下一次写任务的 `workspace_recovery` 错误也会给出标记路径。
 
 ## 常见问题
 

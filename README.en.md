@@ -460,8 +460,9 @@ The controller normally follows this sequence:
 1. `bridge_agents`: list agents, transports, capabilities and models.
 2. `bridge_status`: check install, login, cooldown and recent quota errors.
 3. `bridge_run`: delegate. Write tasks must include `verify`.
-4. `bridge_wait`: wait if the task is still running.
+4. `bridge_wait`: wait for the task and see its phase, latest output time and phase deadline.
 5. `bridge_report`: read attempts, changed files, verification output, errors and logs.
+6. `bridge_cancel`: request a stop by run ID. The run detail view and `agent-bridge cancel <run-id>` offer the same control.
 
 A write task succeeds only when:
 
@@ -504,6 +505,12 @@ Open **Recent runs** at the bottom of the console and click a record. Check:
 - **logs**: execution agent output.
 
 If it failed, do not immediately ask another agent to redo everything. Read `bridge_report` and inspect the existing changes first.
+
+For a small Qoder CN write task with a clear scope, pass `timeout_sec: 300` for that run and list focused commands in `verify`. Qoder reports after these checks, Relay reruns them independently, and the controller runs broader CI after reviewing the changes. When preflight identifies the validated Qoder CN version `1.1.98`, run details also show the latest read, edit or check activity.
+
+The detail view labels reports from failed attempts as pending review. `bridge_report` shows the original run status, report and verification results.
+
+After requesting a stop, confirm the outcome in `bridge_wait` or the run detail view. Inspect any changes before continuing. When process-tree exit remains unconfirmed, updated hosts refuse writes in the same workspace. Verify that the processes have exited and review the workspace before removing the marker reported as `stop.recoveryFile`. If the worker exits unexpectedly, the next write's `workspace_recovery` error also gives the marker path.
 
 ## FAQ
 

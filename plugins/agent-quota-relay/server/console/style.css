@@ -1644,3 +1644,13 @@ textarea {
     transition-duration: 0.001ms !important;
   }
 }
+.run-candidate {
+  margin-block: 0.75rem;
+}
+.candidate-report {
+  margin-top: 0.5rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow: auto;
+}

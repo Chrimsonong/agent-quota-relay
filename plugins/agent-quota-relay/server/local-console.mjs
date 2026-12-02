@@ -203,14 +203,18 @@ export async function startLocalConsole({ hosts, port = 0 } = {}) {
       for (const host of discovered) byId.set(host.id, host);
       return sendJson(res, 200, { hosts: discovered });
     }
-    const match = /^\/api\/hosts\/([a-z0-9][a-z0-9._-]{0,63})(?:\/(settings|probe|runs|rewards)(?:\/([a-z0-9_-]{1,40}))?)?$/i.exec(url.pathname);
+    const match = /^\/api\/hosts\/([a-z0-9][a-z0-9._-]{0,63})(?:\/(settings|probe|runs|rewards)(?:\/([a-z0-9][a-z0-9_-]{0,119})(\/cancel)?)?)?$/i.exec(url.pathname);
     const host = byId.get(match?.[1]);
     if (!host) return sendError(res, 404, 'not-found', '未找到此主控或记录。');
 
-    const [, , route, id] = match;
+    const [, , route, id, cancel] = match;
     let action;
     let input = {};
-    if (req.method === 'GET' && !route) action = 'dashboard';
+    if (cancel) {
+      if (route !== 'runs' || req.method !== 'POST') return sendError(res, 404, 'not-found', '未找到此操作。');
+      action = 'run-cancel';
+      input = { id };
+    } else if (req.method === 'GET' && !route) action = 'dashboard';
     else if (req.method === 'GET' && route === 'runs' && id) {
       action = 'run';
       input = { id };
@@ -233,7 +237,9 @@ export async function startLocalConsole({ hosts, port = 0 } = {}) {
       const [status, message] = errors[response.error] || errors['operation-failed'];
       return sendError(res, status, response.error, message);
     }
-    if (action === 'run' && !response.data) return sendError(res, 404, 'not-found', '未找到此运行记录。');
+    if ((action === 'run' || action === 'run-cancel') && !response.data) {
+      return sendError(res, 404, 'not-found', '未找到此运行记录。');
+    }
     return sendJson(res, 200, response.data);
   }
 

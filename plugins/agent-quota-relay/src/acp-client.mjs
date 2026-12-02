@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { cleanChildEnv, killTree } from './util.mjs';
+import { cleanChildEnv, killTree, stopProcessTree } from './util.mjs';
 import { decideAcpPermission } from './workspace-permission.mjs';
 
 const DEFAULT_LINE_LIMIT = 1024 * 1024;
@@ -119,6 +119,8 @@ export async function runAcp({
   allowPermissions = true,
   readRoots = [],
   acpOptions = {},
+  signal,
+  onActivity,
 }) {
   const startedAt = Date.now();
   const workspaceRoot = path.resolve(cwd);
@@ -129,6 +131,7 @@ export async function runAcp({
       env: cleanChildEnv(),
       shell: false,
       windowsHide: true,
+      detached: !!signal && process.platform !== 'win32',
       stdio: ['pipe', 'pipe', 'pipe'],
     });
   } catch (error) {
@@ -152,6 +155,7 @@ export async function runAcp({
   let exitCode = null;
   let exitSignal = null;
   let forcedShutdown = false;
+  let stopConfirmed;
   let sessionId = null;
   let stopReason = null;
   let finalUsage = {};
@@ -378,6 +382,7 @@ export async function runAcp({
         return;
       }
       handleLine(line);
+      onActivity?.();
       if (protocolError) return;
     }
     if (Buffer.byteLength(buffer) > DEFAULT_LINE_LIMIT) fail('ACP protocol line exceeded the configured limit.');
@@ -410,8 +415,28 @@ export async function runAcp({
     timedOut = true;
     fail('ACP process exceeded its timeout.', 'timeout');
   }, Math.max(1000, timeoutMs));
+  const cancel = () => fail('Stop requested by the controller.', 'cancelled');
+  signal?.addEventListener('abort', cancel, { once: true });
+  if (signal?.aborted) cancel();
+
+  async function forceStop() {
+    if (signal) {
+      const treeStopped = await stopProcessTree(child.pid).catch(() => false);
+      stopConfirmed = (await waitForClose(SHUTDOWN_GRACE_MS)) && treeStopped;
+      if (!closed) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.stdin.destroy();
+        child.unref();
+      }
+    } else {
+      killTree(child.pid, { force: true });
+      await waitForClose(SHUTDOWN_GRACE_MS);
+    }
+  }
 
   try {
+    if (protocolError) throw new Error(protocolError.message);
     const initialized = await request('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
@@ -470,8 +495,7 @@ export async function runAcp({
     const exitedCleanly = await waitForClose(EXIT_GRACE_MS);
     if (!exitedCleanly) {
       forcedShutdown = true;
-      killTree(child.pid, { force: true });
-      await waitForClose(SHUTDOWN_GRACE_MS);
+      await forceStop();
     }
     if (forcedShutdown) throw new Error('ACP process did not exit after the prompt completed.');
     if (exitCode !== 0) throw new Error(`ACP process exited with code ${exitCode ?? 'unknown'}.`);
@@ -479,14 +503,19 @@ export async function runAcp({
     if (!protocolError) fail(error?.message || String(error), errorKind(error));
   } finally {
     clearTimeout(deadline);
+    signal?.removeEventListener('abort', cancel);
     try { child.stdin?.end(); } catch { /* best effort */ }
-    if (!closed) {
+    if (!closed && !forcedShutdown) {
       const exitedDuringGrace = await waitForClose(SHUTDOWN_GRACE_MS);
       if (!exitedDuringGrace) {
         forcedShutdown = true;
-        killTree(child.pid, { force: true });
-        await waitForClose(EXIT_GRACE_MS);
+        await forceStop();
       }
+    }
+    if (signal && child.pid && closed && stopConfirmed === undefined && (timedOut || protocolError?.kind === 'cancelled')) {
+      // A Windows ACP process can exit gracefully before any tree operation
+      // has confirmed that its descendants stopped.
+      stopConfirmed = process.platform !== 'win32' && await stopProcessTree(child.pid).catch(() => false);
     }
   }
 
@@ -506,6 +535,7 @@ export async function runAcp({
       stdout,
       stderr,
       timedOut,
+      stopConfirmed,
       spawnError,
       durationMs: Date.now() - startedAt,
     },
