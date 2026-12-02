@@ -329,6 +329,9 @@ export function runProcess({
   timeoutMs = 900_000,
   maxOutputBytes = 8 * 1024 * 1024,
   windowsHide = true,
+  signal,
+  onActivity,
+  onStdout,
 } = {}) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
@@ -339,6 +342,7 @@ export function runProcess({
         env: cleanChildEnv(env),
         shell: false,
         windowsHide,
+        detached: !!signal && process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -369,30 +373,57 @@ export function runProcess({
 
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => { stdout = keep(stdout, chunk, false); });
+    child.stdout.on('data', (chunk) => {
+      stdout = keep(stdout, chunk, false);
+      onActivity?.();
+      onStdout?.(chunk);
+    });
     child.stderr.on('data', (chunk) => { stderr = keep(stderr, chunk, true); });
 
     let settled = false;
     let timedOut = false;
     let forceTimer = null;
-    const finish = (code, signal, spawnError = false) => {
+    let stopPending = false;
+    let stopConfirmed;
+    let exit;
+    const finish = (code, exitSignal, spawnError = false) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
       if (forceTimer) clearTimeout(forceTimer);
       resolve({
         code,
-        signal,
+        signal: exitSignal,
         stdout: outTruncated ? `[output truncated]\n${stdout}` : stdout,
         stderr: errTruncated ? `[output truncated]\n${stderr}` : stderr,
         timedOut,
+        stopConfirmed,
         spawnError,
         durationMs: Date.now() - startedAt,
       });
     };
 
+    async function stop() {
+      if (settled || stopPending) return;
+      if (!child.pid) { finish(-1, null, true); return; }
+      stopPending = true;
+      clearTimeout(timer);
+      const treeStopped = await stopProcessTree(child.pid).catch(() => false);
+      if (!exit) await waitForProcessClose(child, 2000);
+      stopConfirmed = treeStopped && !!exit;
+      if (!exit) {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        child.stdin.destroy();
+        child.unref();
+      }
+      finish(exit?.code ?? -1, exit?.signal ?? null);
+    }
+
     const timer = setTimeout(() => {
       timedOut = true;
+      if (signal) { void stop(); return; }
       killTree(child.pid);
       forceTimer = setTimeout(() => finish(-1, 'SIGKILL'), 5000);
     }, Math.max(1000, timeoutMs));
@@ -401,11 +432,50 @@ export function runProcess({
       stderr = keep(stderr, String(error?.message ?? error), true);
       finish(-1, null, true);
     });
-    child.on('close', (code, signal) => finish(code, signal));
+    child.on('close', (code, exitSignal) => {
+      exit = { code, signal: exitSignal };
+      if (!stopPending) finish(code, exitSignal);
+    });
 
+    child.stdin.on('error', () => {});
     if (stdin == null) child.stdin.end();
     else child.stdin.end(stdin);
+    signal?.addEventListener('abort', stop, { once: true });
+    if (signal?.aborted) void stop();
   });
+}
+
+function waitForProcessClose(child, timeoutMs) {
+  return new Promise((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      child.off('close', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    child.once('close', finish);
+  });
+}
+
+/** The caller must put a controlled child in its own process group on POSIX. */
+export async function stopProcessTree(pid) {
+  if (process.platform === 'win32') {
+    const result = await runProcess({
+      command: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+      args: ['/pid', String(pid), '/T', '/F'],
+      timeoutMs: 5000,
+    });
+    return result.code === 0 && !result.timedOut;
+  }
+  try { process.kill(-pid, 'SIGTERM'); } catch (error) { return error?.code === 'ESRCH'; }
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (attempt === 10) {
+      try { process.kill(-pid, 'SIGKILL'); } catch (error) { return error?.code === 'ESRCH'; }
+    }
+    try { process.kill(-pid, 0); } catch (error) { return error?.code === 'ESRCH'; }
+    await sleep(100);
+  }
+  return false;
 }
 
 export function killTree(pid, { force = false } = {}) {
@@ -470,7 +540,7 @@ export function isGitRepo(cwd) {
   return fs.existsSync(path.join(cwd, '.git'));
 }
 
-export async function runCommandCapture(command, { cwd, timeoutMs = 300_000, env } = {}) {
+export async function runCommandCapture(command, { cwd, timeoutMs = 300_000, env, signal, onActivity } = {}) {
   if (process.platform === 'win32') {
     return runProcess({
       command: process.env.ComSpec || 'cmd.exe',
@@ -479,7 +549,9 @@ export async function runCommandCapture(command, { cwd, timeoutMs = 300_000, env
       env,
       timeoutMs,
       maxOutputBytes: 2 * 1024 * 1024,
+      signal,
+      onActivity,
     });
   }
-  return runProcess({ command: '/bin/sh', args: ['-lc', command], cwd, env, timeoutMs });
+  return runProcess({ command: '/bin/sh', args: ['-lc', command], cwd, env, timeoutMs, signal, onActivity });
 }

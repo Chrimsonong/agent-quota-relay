@@ -32,6 +32,7 @@
 | `hosts` | 无 | `{ hosts: Host[] }` |
 | `dashboard` | `{ hostId }` | `Dashboard` |
 | `run` | `{ hostId, runId }` | `Run` |
+| `run-cancel` | `{ hostId, runId }` | `{ id, status, supported, requested, requestedAt? }` |
 | `probe` | `{ hostId, adapterId }` | `{ ok, latencyMs, errorKind }` |
 | `reward` | `{ hostId, platform, action }` | `{ rewards }` |
 | `console` | 无 | `null`（在系统浏览器打开网页控制台） |
@@ -74,6 +75,8 @@
 ```
 
 `RunSummary`：服务端 dashboard 中 `runs` 数组的元素（不含 `attempts`）。
+
+打开运行详情时，每三秒刷新活动中的记录。只有详情的 `attempts` 可以带 `candidateReport` 正文。停止请求由同一主控确认，`requested` 表示请求已记录，实际结果从 `run` 的 `stopState` 读取。
 
 ## 刷新约定
 

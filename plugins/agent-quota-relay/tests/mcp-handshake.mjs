@@ -108,7 +108,7 @@ try {
   const list = await request('tools/list', {});
   const tools = list.result?.tools || [];
   const names = tools.map((tool) => tool.name);
-  for (const required of ['bridge_status', 'bridge_agents', 'bridge_run', 'bridge_wait', 'bridge_report', 'bridge_config']) {
+  for (const required of ['bridge_status', 'bridge_agents', 'bridge_run', 'bridge_wait', 'bridge_report', 'bridge_config', 'bridge_cancel']) {
     assert(names.includes(required), `tools/list missing ${required}`);
   }
   assert(!names.includes('bridge_quota'), 'removed balance tool must not be exposed');
@@ -146,6 +146,8 @@ try {
   const traversal = await request('tools/call', { name: 'bridge_report', arguments: { run_id: '../../..' } });
   assert(traversal.result?.isError === true, 'path traversal run_id must be rejected');
   assert((traversal.result?.content?.[0]?.text || '').includes('Invalid run_id'), 'path traversal should return invalid run_id');
+  const invalidCancel = await request('tools/call', { name: 'bridge_cancel', arguments: { run_id: '../another-run' } });
+  assert(invalidCancel.result?.isError === true, 'cancel must reject a path outside the run directory');
 
   console.log('MCP handshake OK');
   console.log(`tools: ${names.join(', ')}`);

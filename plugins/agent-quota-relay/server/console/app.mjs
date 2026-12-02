@@ -17,7 +17,10 @@ const STATUSES = {
   succeeded: '已完成', failed: '失败', starting: '启动中', running: '运行中', interrupted: '已中断',
   queued: '待运行', cancelled: '已取消', ok: '成功', unknown: '未知', exhausted: '已耗尽',
 };
-const ERRORS = { auth: '登录', env: '运行环境', quota: '额度', timeout: '超时', verify: '验收', task: '执行失败', policy: '权限限制', transient: '临时故障', input: '输入', busy: '正忙' };
+const ERRORS = { auth: '登录', env: '运行环境', quota: '额度', timeout: '超时', verify: '验收', task: '执行失败', policy: '权限限制', transient: '临时故障', input: '输入', busy: '正忙',
+  permission_denied: '权限拒绝', cancelled: '已停止', stop_unconfirmed: '停止未确认', workspace_recovery: '工作区待检查' };
+const PHASES = { preflight: '准备', execution: '执行', verification: '验收', evidence: '保存现场' };
+const AGENT_ACTIVITY = { reading: '读取资料', editing: '修改文件', checking: '运行指定检查', command: '执行命令', replying: '生成回复' };
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' });
 const date = (value) => value && Number.isFinite(Date.parse(value)) ? dateFormat.format(new Date(value)) : '—';
 const duration = (ms) => ms == null ? '—' : `${(ms / 1000).toFixed(1)} 秒`;
@@ -265,20 +268,72 @@ function recordTable(rows, titles, rowCells) {
 async function showRun(run) {
   const host = state.host;
   const dialog = $('run-dialog');
+  const body = $('run-dialog-body');
+  const route = `${hostRoute(host)}/runs/${encodeURIComponent(run.id)}`;
+  let closed = false;
   text('run-dialog-subtitle', run.id);
-  $('run-dialog-body').replaceChildren(element('p', 'inline-state', '正在读取验收摘要…'));
+  body.replaceChildren(element('p', 'inline-state', '正在读取运行详情…'));
   dialog.showModal();
-  try {
-    const detail = await api(`${hostRoute(host)}/runs/${encodeURIComponent(run.id)}`);
-    if (state.host !== host || !dialog.open || $('run-dialog-subtitle').textContent !== run.id) return;
-    const summary = element('p', 'run-sub', `${STATUSES[detail.status] || '未知'} · 验收 ${checks(detail.verification)}${detail.errorKind ? ` · ${ERRORS[detail.errorKind] || '未知原因'}` : ''}`);
-    const attempts = recordTable(detail.attempts, ['执行助手', '结果', '耗时', '验收', '错误类别'],
-      (attempt) => [`${label(attempt.adapter)} · ${attempt.model || '—'}`, STATUSES[attempt.status] || '未知',
-        duration(attempt.durationMs), checks(attempt.verification), ERRORS[attempt.errorKind] || '—']);
-    $('run-dialog-body').replaceChildren(summary, attempts);
-  } catch (error) {
-    if (state.host === host && dialog.open) $('run-dialog-body').replaceChildren(element('p', 'ab-alert ab-alert-danger', error.message));
+  const isCurrent = () => !closed && state.host === host && dialog.open;
+  let timer;
+  dialog.addEventListener('close', () => { closed = true; clearTimeout(timer); }, { once: true });
+
+  async function refresh() {
+    if (!isCurrent()) return;
+    try {
+      const detail = await api(route);
+      if (!isCurrent()) return;
+      const lines = [STATUSES[detail.status] || '未知', `验收 ${checks(detail.verification)}`];
+      if (detail.errorKind) lines.push(ERRORS[detail.errorKind] || '未知原因');
+      const summary = element('p', 'run-sub', lines.join(' · '));
+      const parts = [summary];
+      if (detail.stopState === 'requested') parts.push(element('p', 'run-sub', '正在停止 · 等待进程退出'));
+      if (detail.stopState === 'unconfirmed') parts.push(element('p', 'run-sub', '停止未确认 · 请检查进程和工作区'));
+      if (detail.stopState === 'confirmed' && detail.changedDuringRunCount !== null) {
+        parts.push(element('p', 'run-sub', `已停止 · ${detail.changedDuringRunCount} 个文件在运行期间发生变化`));
+      }
+      if (detail.progress) {
+        const { phase, lastActivityAt, deadlineAt, agentActivity } = detail.progress;
+        const progress = [PHASES[phase]];
+        if (Object.hasOwn(AGENT_ACTIVITY, agentActivity)) progress.push(`最近动作 ${AGENT_ACTIVITY[agentActivity]}`);
+        if (lastActivityAt) progress.push(`最后输出 ${new Date(lastActivityAt).toLocaleTimeString('zh-CN')}`);
+        if (deadlineAt) progress.push(`距时限 ${Math.max(0, Math.ceil((Date.parse(deadlineAt) - Date.now()) / 1000))} 秒`);
+        parts.push(element('p', 'run-sub', progress.join(' · ')));
+      }
+      if (detail.canCancel) {
+        const stop = button('停止运行', 'btn btn-sm btn-outline-danger', async () => {
+          clearTimeout(timer);
+          stop.disabled = true;
+          try {
+            await api(`${route}/cancel`, { method: 'POST', body: {} });
+            await refresh();
+          } catch (error) {
+            if (isCurrent()) {
+              body.append(element('p', 'ab-alert ab-alert-danger', error.message));
+              timer = setTimeout(refresh, 3000);
+            }
+            stop.disabled = false;
+          }
+        });
+        parts.push(stop);
+      }
+      parts.push(recordTable(detail.attempts, ['执行助手', '结果', '耗时', '验收', '错误类别'],
+        (attempt) => [`${label(attempt.adapter)} · ${attempt.model || '—'}`, STATUSES[attempt.status] || '未知',
+          duration(attempt.durationMs), checks(attempt.verification), ERRORS[attempt.errorKind] || '—']));
+      for (const attempt of detail.attempts) {
+        if (!attempt.candidateReport) continue;
+        const report = element('details', 'run-candidate');
+        report.append(element('summary', '', `查看报告 · 待复核（${label(attempt.adapter)}）`),
+          element('pre', 'candidate-report', attempt.candidateReport));
+        parts.push(report);
+      }
+      body.replaceChildren(...parts);
+      if (['starting', 'running'].includes(detail.status)) timer = setTimeout(refresh, 3000);
+    } catch (error) {
+      if (isCurrent()) body.replaceChildren(element('p', 'ab-alert ab-alert-danger', error.message));
+    }
   }
+  await refresh();
 }
 
 function renderRuns() {
@@ -289,7 +344,7 @@ function renderRuns() {
       `${label(run.adapter)} · ${run.model || '—'}`,
       pill(STATUSES[run.status] || '未知', run.status === 'succeeded' ? 'ok' : run.status === 'failed' ? 'danger' : 'muted'),
       duration(run.durationMs), checks(run.verification),
-      button('查看详情', 'btn btn-sm btn-outline-secondary details-button', () => showRun(run)),
+      button(run.hasCandidateReport ? '查看详情 · 有报告' : '查看详情', 'btn btn-sm btn-outline-secondary details-button', () => showRun(run)),
     ])
     : element('p', 'adapter-empty', '这个主控还没有运行记录。'));
 }

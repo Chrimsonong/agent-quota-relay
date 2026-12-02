@@ -43,6 +43,10 @@ export function workspaceLockKey(cwd) {
   return crypto.createHash('sha256').update(canonicalWorkspacePath(cwd)).digest('hex');
 }
 
+export function workspaceRecoveryPath(cwd) {
+  return path.join(os.tmpdir(), `agent-bridge-write-${workspaceLockKey(cwd)}.recovery.json`);
+}
+
 function canonicalPathWithMissingTail(target) {
   const absolute = path.resolve(target);
   try {

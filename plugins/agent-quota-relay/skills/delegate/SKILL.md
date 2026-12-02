@@ -48,6 +48,13 @@ Include:
 
 Keep it minimal. A vague brief is the main cause of wasted attempts.
 
+For a small Qoder CN write task like a scoped fix with a focused check, set
+`timeout_sec: 300` on that dispatch. Put the exact focused commands in
+`verify` and ask Qoder to submit its report immediately after those checks.
+Review the diff, let Relay independently rerun the same checks, and run the
+broader suite from the controller. Reuse this per-task budget only for work of
+comparable scope and review the observed duration before extending it.
+
 ## Verify commands are mandatory for write work
 
 Pass every check in `verify`. The bridge reruns each command itself and only
