@@ -10,9 +10,9 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 
 > 这份 README 按**完全没接触过 MCP/ACP 的 Windows 用户**来写。你只需要会解压文件、在 PowerShell 里运行命令。遇到不懂的名词，先看下面的「先把名词说清楚」。
 
-## 当前版本（0.5.1）
+## 当前源码版本（0.5.2）
 
-0.5.1 已发布，`main` 与最新 Release 的源码一致。
+下载 [最新正式版](https://github.com/Chrimsonong/agent-quota-relay/releases/latest)，或查看 [变更日志](CHANGELOG.md)。
 
 `main` 由 Windows CI 验证 Node.js 22/24、完整测试套件、MCP 握手和跟踪文件的秘密扫描；完整集成也可在本机运行 `npm test` 和 `npm run test:mcp`。
 
@@ -93,8 +93,8 @@ node -v
 
 ### 第 2 步：下载项目
 
-1. 打开 https://github.com/Chrimsonong/agent-quota-relay 。
-2. 点绿色的 **Code** 按钮，再点 **Download ZIP**。
+1. 打开 [最新正式版](https://github.com/Chrimsonong/agent-quota-relay/releases/latest)。
+2. 在 **Assets** 下下载 **Source code (zip)**。
 3. 解压到一个简单路径，例如：
 
 ```text
@@ -250,7 +250,7 @@ http://127.0.0.1:4319/#token=一长串随机字符
 
 ```powershell
 cd desktop
-npm install
+npm ci
 npm start
 ```
 
@@ -263,7 +263,7 @@ cd desktop
 npm run dist
 ```
 
-产物是 `desktop\release\AgentQuotaRelay-Setup-0.5.1.exe`。按当前用户安装，不需要管理员权限。
+产物是 `desktop\release\AgentQuotaRelay-Setup-0.5.2.exe`。按当前用户安装，不需要管理员权限。
 
 ### 使用
 
@@ -274,7 +274,7 @@ npm run dist
 - 右键托盘图标：打开面板、打开网页控制台、重置面板位置、开机自启、退出
 - 关闭面板不会退出程序，只有托盘菜单里的「退出」才真正结束
 
-首版面板是只读的：可以看 Agent 状态、试跑、看最近运行、处理每日领取。调整调用顺序或模型请用网页控制台。
+面板可以查看 Agent 状态、试跑、查看或停止运行，以及处理每日领取。调整调用顺序或模型请用网页控制台。
 
 ### 说明
 
