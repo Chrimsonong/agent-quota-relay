@@ -10,6 +10,11 @@ const TOAST_APPS = {
   trae: { appUserModelId: 'ByteDance.TraeCN' },
   qoder: { appUserModelId: 'com.qodercn.app' },
 };
+const FOREGROUND_PROCESSES = {
+  workbuddy: ['WorkBuddy'],
+  trae: ['Trae CN', 'TraeCN'],
+  qoder: ['Qoder CN Launcher', 'Qoder'],
+};
 
 function quoteWindowsArg(value) {
   return `"${String(value).replace(/"/g, '\\"')}"`;
@@ -42,18 +47,65 @@ async function powershell(args, stdin) {
   });
 }
 
+async function powershellEncoded(script) {
+  const command = which('powershell.exe') || which('pwsh.exe');
+  if (!command) throw Object.assign(new Error('PowerShell is required for Windows reminders.'), { code: 'reminder-unavailable' });
+  return runProcess({
+    command,
+    args: [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64'),
+    ],
+    timeoutMs: 20_000,
+    maxOutputBytes: 64 * 1024,
+  });
+}
+
+export function windowsLaunchScript(platform) {
+  if (!REWARD_IDS.includes(platform)) throw Object.assign(new Error('Unknown reward platform.'), { code: 'invalid-reward' });
+  const reward = REWARDS.find((item) => item.id === platform);
+  const names = `@(${FOREGROUND_PROCESSES[platform].map((name) => `'${name}'`).join(',')})`;
+  return `$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AgentBridgeOfficialLaunch {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  public static extern IntPtr ShellExecuteW(IntPtr hwnd, string verb, string file, string parameters, string directory, int showCmd);
+}
+'@
+
+$launch = [AgentBridgeOfficialLaunch]::ShellExecuteW([IntPtr]::Zero, 'open', ${JSON.stringify(reward.protocol)}, $null, $null, 1)
+if ([int]$launch -le 32) { Write-Output ('FAILED:' + [int]$launch); exit 1 }
+
+$shell = New-Object -ComObject WScript.Shell
+$foregrounded = $false
+for ($attempt = 0; $attempt -lt 12 -and -not $foregrounded; $attempt++) {
+  foreach ($name in ${names}) {
+    foreach ($process in (Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+      if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $shell.AppActivate($process.Id)) {
+        $foregrounded = $true
+        break
+      }
+    }
+    if ($foregrounded) { break }
+  }
+  if (-not $foregrounded) { Start-Sleep -Milliseconds 400 }
+}
+if ($foregrounded) { Write-Output 'OPENED foreground=1' } else { Write-Output 'OPENED foreground=0' }
+`;
+}
+
 export async function openOfficialEntry(platform) {
   const reward = REWARDS.find((item) => item.id === platform);
   if (!reward) throw Object.assign(new Error('Unknown reward platform.'), { code: 'invalid-reward' });
   if (process.platform === 'win32') {
-    const result = await runProcess({
-      command: process.env.ComSpec || 'cmd.exe',
-      args: ['/d', '/s', '/c', 'start', '', reward.protocol],
-      timeoutMs: 10_000,
-      maxOutputBytes: 8 * 1024,
-    });
-    if (result.code !== 0) throw Object.assign(new Error('Could not open the official client.'), { code: 'open-failed' });
-    return { opened: true, platform };
+    const result = await powershellEncoded(windowsLaunchScript(platform));
+    const output = `${result.stdout || ''}\n${result.stderr || ''}`;
+    if (result.code !== 0 || /^FAILED:/m.test(output)) {
+      throw Object.assign(new Error('Could not open the official client.'), { code: 'open-failed' });
+    }
+    return { opened: true, foregrounded: /\bforeground=1\b/.test(output), platform };
   }
   const command = process.platform === 'darwin' ? 'open' : 'xdg-open';
   const result = await runProcess({ command, args: [reward.officialUrl], timeoutMs: 10_000, maxOutputBytes: 8 * 1024 });

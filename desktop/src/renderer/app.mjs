@@ -747,7 +747,9 @@ async function openReward() {
   try {
     const result = await invoke('reward', { hostId: state.host.id, platform, action: 'open' });
     if (!result.ok) throw result.error || { message: '打开失败。' };
-    showToast('已请求打开官方客户端，请在客户端内完成领取。');
+    showToast(result.foregrounded
+      ? '已打开官方客户端并置于前台，请在客户端内完成领取。'
+      : '已请求打开官方客户端；如窗口未在前台，请手动切换。');
   } catch (error) {
     showToast(error?.message || '打开失败。');
   } finally {

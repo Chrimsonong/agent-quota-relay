@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { REMINDER_TASK_NAME, reminderTaskCommand, toastSpec } from '../src/reminder.mjs';
+import { REMINDER_TASK_NAME, reminderTaskCommand, toastSpec, windowsLaunchScript } from '../src/reminder.mjs';
 
 test('Windows reminder task uses a fixed name and quotes node and CLI paths', () => {
   assert.equal(REMINDER_TASK_NAME, 'AgentBridge-RewardReminder');
@@ -21,4 +21,17 @@ test('toast activation uses official app protocols and verified AUMIDs', () => {
   assert.equal(toastSpec('qoder').appUserModelId, 'com.qodercn.app');
   assert.equal(toastSpec('qoder').launchUri, 'qoder-cn://');
   assert.throws(() => toastSpec('unknown'), (error) => error.code === 'invalid-reward');
+});
+
+test('Windows launch reports ShellExecute failures and foregrounds the right client', () => {
+  const script = windowsLaunchScript('workbuddy');
+  assert.match(script, /ShellExecuteW/);
+  assert.match(script, /workbuddy:\/\/home/);
+  assert.match(script, /@\('WorkBuddy'\)/);
+  assert.match(script, /AppActivate/);
+  assert.match(script, /FAILED:/);
+  assert.match(script, /foreground=1/);
+  assert.match(windowsLaunchScript('trae'), /@\('Trae CN','TraeCN'\)/);
+  assert.match(windowsLaunchScript('qoder'), /@\('Qoder CN Launcher','Qoder'\)/);
+  assert.throws(() => windowsLaunchScript('unknown'), (error) => error.code === 'invalid-reward');
 });
