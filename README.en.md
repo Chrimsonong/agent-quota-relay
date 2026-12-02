@@ -248,7 +248,7 @@ The requirements match the plugin: Node.js 22 or newer.
 
 ```powershell
 cd desktop
-npm install
+npm ci
 npm start
 ```
 

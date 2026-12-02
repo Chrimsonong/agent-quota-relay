@@ -7,7 +7,6 @@
 - Added `needs_access` and `input_missing` error kinds. `NEEDS_ACCESS: <absolute path>` replies are captured in diagnostics, and reports open with an Access section listing roots, denials and missing paths.
 - Qoder, CodeBuddy and Copilot inject `--add-dir` for authorized read roots. TRAE, and CLI adapters in write mode, are skipped with `read_roots_unsupported`; only ACP can keep extra roots read-only in a write run. ACP permission decisions allow reads inside read roots while edits and terminal work remain workspace-only.
 - Added regression tests for path validation, denial decisions, `NEEDS_ACCESS`, four-adapter argv handling and ACP read roots. This is a behavior change: runs that used to succeed with denials must now be reviewed and re-delegated with explicit `read_roots`.
-
 - Added a Windows tray client for agent status, smoke tests, recent runs and daily rewards. The panel supports dragging, position reset and refreshes the controller list when opened.
 - Added run cancellation through MCP, the CLI, the web console and the tray client. Run details show the current phase, latest output time and phase deadline, and failed attempts can retain a report for review.
 - Added recovery markers that block new writes to a workspace if the previous worker exits unexpectedly or its process tree has yet to be confirmed stopped.
