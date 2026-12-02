@@ -36,6 +36,7 @@ function decide(root, toolCall, extra = {}) {
     workspaceRoot: root,
     mode: extra.mode || 'write',
     activeSessionId: 'ses_1',
+    readRoots: extra.readRoots || [],
   });
 }
 
@@ -191,4 +192,30 @@ test('missing reject option returns cancelled rather than inventing a selection'
   });
   assert.equal(decision.audit.decision, 'cancelled');
   assert.deepEqual(decision.response, { outcome: { outcome: 'cancelled' } });
+});
+
+test('read roots allow reads outside the workspace but never edits or terminal work', () => {
+  const parent = tempDir();
+  const root = path.join(parent, 'workspace');
+  const readRoot = path.join(parent, 'docs');
+  fs.mkdirSync(root);
+  fs.mkdirSync(readRoot);
+  const document = path.join(readRoot, 'architecture.md');
+  fs.writeFileSync(document, '# notes\n');
+  const extra = { readRoots: [readRoot] };
+
+  const read = decide(root, { toolCallId: 'r1', kind: 'read', rawInput: { path: document } }, extra);
+  assert.equal(read.audit.decision, 'allowed');
+  assert.equal(read.audit.reason, 'read-root');
+
+  const edit = decide(root, { toolCallId: 'e1', kind: 'edit', rawInput: { path: document } }, extra);
+  assert.equal(edit.audit.decision, 'rejected');
+  assert.equal(edit.audit.reason, 'outside-workspace');
+
+  const terminal = decide(root, { toolCallId: 't1', kind: 'terminal', rawInput: { command: 'ls', cwd: readRoot } }, extra);
+  assert.equal(terminal.audit.decision, 'rejected');
+  assert.equal(terminal.audit.reason, 'outside-workspace');
+
+  const unknown = decide(root, { toolCallId: 'r2', kind: 'read', rawInput: { path: path.join(parent, 'other', 'x.md') } }, extra);
+  assert.equal(unknown.audit.decision, 'rejected');
 });

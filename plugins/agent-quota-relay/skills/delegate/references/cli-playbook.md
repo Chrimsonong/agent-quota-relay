@@ -34,9 +34,10 @@ shebang — the bridge detects that and runs them with `node`.
   workspace on the first run there. The inner `.gitignore` contains `*`, so git
   ignores the tree, but `changed_during_run` still lists both files. Treat them
   as harness artifacts when reviewing evidence.
-- Model defaults to the agent's own config; the adapter pins
-  `opencodego/glm-5.3#high` to match the `executor` entry. Update the pin in
-  `src/config.mjs` (and the run config) if the agent's model changes.
+- Model defaults to the agent's own config; the shipped default pins
+  `opencodego/glm-5.3#high` to match the default `executor` entry. The active
+  model comes from `adapters.opencode.models` in the run config; update that
+  when the agent's model changes.
 
 ### OpenCode ACP pilot
 
@@ -87,12 +88,41 @@ shebang — the bridge detects that and runs them with `node`.
 
 - `transport: "cli"` uses the configured argv with `shell: false`.
 - `stdin: "prompt"` sends the task on stdin; otherwise `{{prompt}}` may be used
-  in `cli.args`. Other templates are `{{model}}`, `{{cwd}}`, `{{mode}}` and
-  `{{usageFile}}`.
+  in `cli.args`. Other templates are `{{model}}`, `{{cwd}}`, `{{mode}}`,
+  `{{usageFile}}` and `{{dir}}`.
+- Custom CLI agents can declare `cli.addDirArgs`, e.g.
+  `["--add-dir", "{{dir}}"]`. `{{dir}}` expands once per authorized read root;
+  without this declaration the adapter is skipped when `read_roots` is used.
 - New CLIs must emit `bridge-result-v1`:
   `{"type":"result","ok":true,"text":"...","sessionId":null,"usage":{},"cost":{},"error":null,"meta":{}}`.
 - Existing CLIs keep their built-in parsers. CLI permissions are agent-managed;
   the bridge does not sandbox arbitrary terminal commands.
+
+## Read-only roots (`read_roots` / `--read-root`)
+
+The caller must list extra readable paths explicitly; the bridge never infers them
+from the task text. Paths must be absolute, may be a file or directory, are
+canonicalized, deduplicated and capped at 16. Drive roots, the user home root,
+UNC paths, relative paths and wildcards are rejected. Missing or unreadable roots
+fail with `error.kind=input_missing` before any adapter starts.
+
+| Adapter | Flag form | Placement | Capability |
+|---|---|---|---|
+| Qoder | `--add-dir <dir>` repeated | before `-p` | read-only session |
+| CodeBuddy | `--add-dir <dir...>` variadic | before `-p` | read-only session |
+| Copilot | `--add-dir <dir>` repeated | before `-p` | read-only session |
+| TRAE | `--add-dir <DIR>` documented as writable | — | skipped with `read_roots_unsupported` |
+| OpenCode ACP | no flag; `workspace-v1` permission decider | — | read allowed, edits and terminal still workspace-only |
+
+A file root is passed to CLI adapters as its parent directory; the ACP decider
+limits the grant to the file itself. CLI adapters accept `read_roots` only for
+read runs: a write run would turn `--add-dir` into a writable workspace, so it is
+skipped with `read_roots_unsupported`. Only ACP can keep extra roots read-only in
+write mode. Read roots never grant write access, and read-mode runs never use
+permission-bypass switches. Permission denials are now
+structured: any denial in a read run fails the run; in a write run only denials
+inside `cwd` or a declared read root fail it. `NEEDS_ACCESS: <absolute path>` in
+the agent's reply is recorded and fails the run with `error.kind=needs_access`.
 
 ## Qoder CN
 

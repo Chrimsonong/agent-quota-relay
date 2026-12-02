@@ -129,6 +129,13 @@ export function validateAgentDefinition(input, { existing = [] } = {}) {
   } else {
     definition.cli = cleanCli(input.cli, stdin) || { output: { profile: 'bridge-result-v1' } };
     if (!definition.cli.output) definition.cli.output = { profile: 'bridge-result-v1' };
+    if (input.cli?.addDirArgs !== undefined) {
+      if (transport !== 'cli') throw new Error('cli.addDirArgs is only supported for CLI agents.');
+      definition.cli.addDirArgs = stringArray(input.cli.addDirArgs, 'cli.addDirArgs', { max: 16, maxItem: 4096, required: true });
+      if (!definition.cli.addDirArgs.some((arg) => arg.includes('{{dir}}'))) {
+        throw new Error('cli.addDirArgs must include a {{dir}} token.');
+      }
+    }
   }
   return definition;
 }

@@ -14,6 +14,7 @@ import { DEFAULT_CONFIG, agentIds, opencodeTransport, resolveAdapterBin } from '
 import { runAcp } from './acp-client.mjs';
 import { parseBridgeResult } from './cli-result.mjs';
 import { parseResetAt } from './state.mjs';
+import { addDirArgsForAdapter, denialsFromText, mergeDenials, normalizeDenials } from './access.mjs';
 
 export const SMOKE_PROMPT = 'Reply with exactly OK and nothing else. Do not run commands, do not use tools, do not modify any files.';
 
@@ -73,6 +74,15 @@ function resultBase({ id, model, mode, code, timedOut, durationMs, sessionId, te
   };
 }
 
+/** Permission denials stay structured so the runner can fail closed on them. */
+function withDenials(result, text = '') {
+  const merged = mergeDenials(result.meta?.permissionDenials, denialsFromText(text));
+  if (merged.count > 0 || result.meta?.permissionDenials !== undefined) {
+    result.meta = { ...result.meta, permissionDenials: merged };
+  }
+  return result;
+}
+
 function parseQoder({ id, model, mode, code, timedOut, durationMs, stdout, stderr }) {
   const objects = parseJsonLoose(stdout);
   const r = findLast(objects, (o) => o.type === 'result') || findLast(objects, (o) => o.result !== undefined);
@@ -111,7 +121,7 @@ function parseQoder({ id, model, mode, code, timedOut, durationMs, stdout, stder
     meta: {
       subtype,
       stopReason: r.stop_reason || null,
-      permissionDenials: Array.isArray(r.permission_denials) ? r.permission_denials.length : 0,
+      permissionDenials: Array.isArray(r.permission_denials) ? r.permission_denials : [],
       fastModeState: r.fast_mode_state || null,
     },
   });
@@ -199,7 +209,7 @@ function parseCodeBuddy({ id, model, mode, code, timedOut, durationMs, stdout, s
     meta: {
       subtype: r.subtype || null,
       numTurns: firstFinite(r.num_turns),
-      permissionDenials: Array.isArray(r.permission_denials) ? r.permission_denials.length : 0,
+      permissionDenials: Array.isArray(r.permission_denials) ? r.permission_denials : [],
     },
   });
 }
@@ -474,6 +484,7 @@ export const ADAPTERS = {
     id: 'qoder',
     label: 'Qoder CN CLI',
     stdin: true,
+    workspace: { addDir: 'repeat', grants: 'session' },
     buildArgs({ mode, model, cwd }) {
       const args = ['-p', '--permission-mode', mode === 'read' ? 'default' : 'auto', '-o', 'json', '-w', cwd];
       if (model) args.push('-m', model);
@@ -490,6 +501,7 @@ export const ADAPTERS = {
     id: 'codebuddy',
     label: 'CodeBuddy CLI (WorkBuddy kernel)',
     stdin: true,
+    workspace: { addDir: 'variadic', grants: 'session' },
     buildArgs({ mode, model }) {
       const args = ['-p', '--output-format', 'json'];
       if (mode !== 'read') args.push('-y');
@@ -522,6 +534,7 @@ export const ADAPTERS = {
     id: 'copilot',
     label: 'GitHub Copilot CLI',
     stdin: false,
+    workspace: { addDir: 'repeat', grants: 'session' },
     buildArgs({ mode, model, prompt, usageFile, config }) {
       const args = [];
       // Variadic permission flags must come before -p, and each flag keeps its
@@ -591,6 +604,8 @@ export const ADAPTERS = {
     id: 'trae',
     label: 'TRAE CLI',
     stdin: true,
+    // TRAE documents --add-dir as writable, so it must never receive read roots.
+    workspace: { addDir: 'none', grants: 'write' },
     buildArgs({ mode, model, cwd }) {
       const args = ['exec', '-C', cwd, '--skip-git-repo-check'];
       // TRAE rejects `--permission-mode default`; in read mode omit the flag
@@ -625,15 +640,16 @@ export const ADAPTERS = {
   },
 };
 
-function renderCliArgs(template, { model, prompt, cwd, usageFile, mode }) {
+function renderCliArgs(template, context) {
   const values = {
-    model: model || '',
-    prompt: prompt || '',
-    cwd: cwd || '',
-    usageFile: usageFile || '',
-    mode: mode || 'write',
+    model: context.model || '',
+    prompt: context.prompt || '',
+    cwd: context.cwd || '',
+    usageFile: context.usageFile || '',
+    mode: context.mode || 'write',
+    dir: context.dir || '',
   };
-  return template.map((arg) => arg.replace(/\{\{(model|prompt|cwd|usageFile|mode)\}\}/g, (_, key) => values[key]));
+  return template.map((arg) => arg.replace(/\{\{(model|prompt|cwd|usageFile|mode|dir)\}\}/g, (_, key) => values[key]));
 }
 
 function genericAdapter(id, cfg) {
@@ -646,6 +662,9 @@ function genericAdapter(id, cfg) {
     capabilities: cfg.capabilities || { read: true, write: true },
     permissions: cfg.permissions || 'agent-managed',
     source: cfg.source || 'registry',
+    workspace: cfg.cli?.addDirArgs?.length
+      ? { addDir: 'repeat', grants: 'session', addDirArgs: (dir) => renderCliArgs(cfg.cli.addDirArgs, { dir }) }
+      : undefined,
     buildArgs(context) {
       return renderCliArgs(cfg.cli?.args || [], context);
     },
@@ -713,7 +732,7 @@ export function adapterIds(config = DEFAULT_CONFIG) {
   return agentIds(config);
 }
 
-export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFile }) {
+export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFile, readRoots = [] }) {
   const adapter = getAgentAdapter(id, config);
   const cfg = config.adapters?.[id];
   if (!adapter || !cfg) return { resolved: { available: false, reason: 'unknown agent' }, error: { kind: 'env', message: 'unknown agent' } };
@@ -723,16 +742,20 @@ export function buildInvocation(id, { config, mode, model, cwd, prompt, usageFil
   }
   const transport = cfg.transport === 'acp' ? 'acp' : 'cli';
   const customCommand = Array.isArray(cfg.command) && cfg.command.length > 0;
+  // Extra read roots are injected before the adapter's own positional prompt,
+  // which is where CodeBuddy and Copilot require variadic permission flags.
+  const addDirArgs = transport === 'cli' ? addDirArgsForAdapter(adapter, readRoots) : [];
   const args = transport === 'acp'
     ? (customCommand ? [...resolved.prefixArgs] : [...resolved.prefixArgs, 'acp'])
     : [
       ...resolved.prefixArgs,
+      ...addDirArgs,
       ...adapter.buildArgs({ mode, model, cwd, prompt, usageFile, config }),
     ];
   return { adapter, resolved, args, transport, agentConfig: cfg };
 }
 
-export async function executeInvocation(invocation, { cwd, prompt, stdin, model, mode, usageFile, timeoutMs, maxOutputBytes, allowPermissions = true }) {
+export async function executeInvocation(invocation, { cwd, prompt, stdin, model, mode, usageFile, timeoutMs, maxOutputBytes, allowPermissions = true, readRoots = [] }) {
   if (invocation.transport === 'acp') {
     const { proc, outcome } = await runAcp({
       resolved: invocation.resolved,
@@ -744,11 +767,16 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
       timeoutMs,
       maxOutputBytes,
       allowPermissions,
+      readRoots,
       acpOptions: invocation.agentConfig?.acp || {},
     });
+    const rejected = Number(outcome.meta?.permissions?.rejected || 0);
+    const denialItems = rejected > 0 ? Array.from({ length: rejected }, () => ({
+      tool: 'acp', path: null, reason: 'ACP permission request was rejected', reasonType: 'permission-rejected',
+    })) : [];
     return {
       proc,
-      result: resultBase({
+      result: withDenials(resultBase({
         id: invocation.adapter.id,
         model,
         mode,
@@ -760,8 +788,8 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
         cost: outcome.cost,
         usage: outcome.usage,
         error: outcome.error,
-        meta: outcome.meta,
-      }),
+        meta: { ...(outcome.meta || {}), permissionDenials: denialItems },
+      })),
     };
   }
 
@@ -791,8 +819,9 @@ export async function executeInvocation(invocation, { cwd, prompt, stdin, model,
 
 export async function parseInvocationOutput(id, input) {
   const adapter = input.implementation || ADAPTERS[id];
+  const outputText = `${input.stdout || ''}\n${input.stderr || ''}`;
   if (input.spawnError) {
-    return resultBase({
+    return withDenials(resultBase({
       id,
       model: input.model,
       mode: input.mode,
@@ -807,9 +836,9 @@ export async function parseInvocationOutput(id, input) {
         text: input.stderr,
         spawnError: true,
       }),
-    });
+    }), outputText);
   }
-  return adapter.parse({ id, ...input });
+  return withDenials(adapter.parse({ id, ...input }), outputText);
 }
 
 export function missingAdapterError(id) {

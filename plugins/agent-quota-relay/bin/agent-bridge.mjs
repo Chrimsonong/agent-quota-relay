@@ -67,6 +67,7 @@ Usage:
 
 Run options:
   --mode write|read          write (default) or read-only review
+  --read-root <path>         extra read-only path; repeatable, max 16
   --verify <command>         verification command; repeatable
   --order <ids>              comma-separated adapter order
   --adapter <id>             use only this adapter
@@ -109,6 +110,7 @@ function parse(argv) {
       cwd: { type: 'string' },
       mode: { type: 'string' },
       verify: { type: 'string', multiple: true },
+      'read-root': { type: 'string', multiple: true },
       order: { type: 'string' },
       adapter: { type: 'string' },
       model: { type: 'string' },
@@ -181,6 +183,7 @@ async function cmdRun(values, positionals) {
     task,
     cwd: values.cwd || request.cwd || positionals[0] || process.cwd(),
     mode: values.mode || request.mode || 'write',
+    readRoots: values['read-root'] ?? request.readRoots ?? [],
     verify: values.verify ?? request.verify ?? [],
     order: values.order
       ? (request.stage === undefined ? orderList(values.order, loadConfig()) : values.order.split(/[,\s]+/).filter(Boolean))
