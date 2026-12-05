@@ -1,4 +1,4 @@
-import { RUN_LOCK, agentIds, loadConfig, readConfigSnapshot, resolveAdapterBin, saveConsoleSettings } from '../src/config.mjs';
+import { agentIds, loadConfig, readConfigSnapshot, resolveAdapterBin, saveConsoleSettings } from '../src/config.mjs';
 import {
   listRegistry,
   removeAgentDefinition,
@@ -7,10 +7,9 @@ import {
   saveControllerDefinition,
   setRegistryEnabled,
 } from '../src/registry.mjs';
-import { probeAll, runLiveProbe } from '../src/probe.mjs';
+import { probeAll, probeSingle } from '../src/probe.mjs';
 import { clearRewardConfirmation, confirmReward, getRewardsView } from '../src/rewards.mjs';
 import { configureReminder, openOfficialEntry, reminderStatus } from '../src/reminder.mjs';
-import { acquireFileLock } from '../src/util.mjs';
 import { readConsoleRun, recentConsoleRuns, recommendFromRuns } from './console-history.mjs';
 import { cancelRun } from '../src/runner.mjs';
 
@@ -45,8 +44,9 @@ async function dashboard() {
     ...settingsView(snapshot),
     rewards,
     reminder,
-    adapters: adapters.map(({ id, label, installed, disabled, auth, ready, cooldown, lastError, transport, capabilities, permissions, source }) => ({
-      id, label, installed, disabled, auth, ready, transport, capabilities, permissions, source,
+    adapters: adapters.map(({ id, label, installed, disabled, currentHost, auth, ready, cooldown, lastError, quota, transport, capabilities, permissions, source }) => ({
+      id, label, installed, disabled, currentHost, auth, ready, transport, capabilities, permissions, source,
+      quotaStatus: quota.status,
       cooldown: cooldown ? { kind: cooldown.kind, until: cooldown.until } : null,
       lastError: lastError ? { kind: lastError.kind } : null,
     })),
@@ -63,13 +63,9 @@ async function probe(adapter) {
   if (!resolveAdapterBin(adapter, config).available) {
     return { adapter, ok: false, errorKind: 'env', at: null, latencyMs: null };
   }
-  const release = await acquireFileLock(RUN_LOCK, { timeoutMs: 5_000, label: 'agent bridge probe' });
-  try {
-    const { ok, error, at, latencyMs } = await runLiveProbe(adapter, { config });
-    return { adapter, ok, errorKind: error?.kind ?? null, at, latencyMs };
-  } finally {
-    release();
-  }
+  const { ok, error, at, latencyMs } = await probeSingle(adapter, config);
+  if (error?.kind === 'busy') throw Object.assign(new Error(error.message), { code: 'probe-busy' });
+  return { adapter, ok, errorKind: error?.kind ?? null, at, latencyMs };
 }
 
 async function handle(action, input) {
@@ -124,8 +120,8 @@ process.once('message', async ({ action, input }) => {
   } catch (error) {
     let code = 'operation-failed';
     if (['conflict', 'invalid-settings', 'invalid-reward', 'invalid-reminder',
-      'reminder-unavailable', 'reminder-failed', 'open-failed', 'busy'].includes(error.code)) code = error.code;
-    else if (/^(agent bridge config|agent bridge probe|agent bridge rewards) busy/.test(error.message)) code = 'busy';
+      'reminder-unavailable', 'reminder-failed', 'open-failed', 'busy', 'probe-busy'].includes(error.code)) code = error.code;
+    else if (/^(agent bridge config|agent bridge rewards) busy/.test(error.message)) code = 'busy';
     response = { error: code };
   }
   if (process.connected) process.send(response, () => process.disconnect?.());

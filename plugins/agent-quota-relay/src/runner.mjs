@@ -64,11 +64,11 @@ function clip(text, max = MAX_INLINE_TEXT) {
   return truncate(typeof text === 'string' ? text : '', max);
 }
 
-function buildPrompt({ request, mode, verify, priorFailures, adapter, readRoots = [] }) {
+function buildPrompt({ request, mode, verify, priorFailures, readRoots = [] }) {
   const lines = [];
   lines.push('You are a coding worker delegated by the controlling agent. It owns the plan, the review and the final decision.');
   lines.push('## Access');
-  lines.push(`Workspace (writable): ${request.cwd}`);
+  lines.push(`Workspace (${mode === 'read' ? 'read-only' : 'writable'}): ${request.cwd}`);
   lines.push(`Read-only roots: ${readRoots.length ? readRoots.map((root) => root.canonical).join(', ') : 'none'}`);
   lines.push('Only these locations are accessible. Do not probe others.');
   lines.push('If a needed path is missing, stop and output exactly: NEEDS_ACCESS: <absolute path>');
@@ -90,12 +90,9 @@ function buildPrompt({ request, mode, verify, priorFailures, adapter, readRoots 
   lines.push('- Keep the change minimal and scoped. Do not refactor unrelated code.');
   if (mode === 'read') {
     lines.push('- This is a READ-ONLY review. Do not modify, create, or delete any file. Report findings only.');
+    lines.push('- Use native file reading and search tools (Read, Glob, Grep or equivalents). If a permitted terminal tool is necessary, set its working directory explicitly to the workspace and run a single read-only command without directory changes or chained commands.');
   } else {
-    if (adapter === 'qoder') {
-      lines.push('- Run only the exact verification commands listed below after making the change, then immediately submit the final report. The controller handles wider CI and full-suite tests.');
-    } else {
-      lines.push('- Implement the change, then run the verification commands below yourself.');
-    }
+    lines.push('- Run only the exact verification commands listed below after making the change, then immediately submit the final report. The controller handles wider CI and full-suite tests.');
     if (request.stage) {
       lines.push('- Leave Git HEAD and the current branch unchanged. Leave the edits for the controller to review and commit.');
       lines.push('- Record any external effects and what the next stage needs to know.');
@@ -640,7 +637,6 @@ export async function runTask(input, { onUpdate } = {}) {
           mode: request.mode,
           verify: request.verify,
           priorFailures,
-          adapter: id,
           readRoots,
         });
         const promptFile = path.join(paths.logDir, `prompt-attempt-${attemptIndex + 1}.md`);

@@ -23,18 +23,16 @@ import {
   saveControllerDefinition,
   setRegistryEnabled,
 } from '../src/registry.mjs';
-import { probeAll, probeAdapter, formatStatus, runLiveProbe } from '../src/probe.mjs';
+import { probeAll, probeAdapter, formatStatus, probeSingle, probeStatus } from '../src/probe.mjs';
 import { cancelRun, runTask, readRun, isTerminal, formatRun } from '../src/runner.mjs';
 import { REWARD_IDS, clearRewardConfirmation, confirmReward, getRewardsView } from '../src/rewards.mjs';
 import { configureReminder, getReminderSettings, openOfficialEntry, reminderStatus, runDailyReminder, showRewardToast } from '../src/reminder.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
-  acquireFileLock,
   formatDuration,
   nowIso,
   truncate,
 } from '../src/util.mjs';
-import { RUN_LOCK } from '../src/config.mjs';
 
 const HELP = `Agent Quota Relay - delegate coding and verification work across local agent CLIs using their existing quotas and plans.
 
@@ -137,24 +135,11 @@ async function cmdStatus(values) {
   const config = loadConfig();
   const order = values.order ? orderList(values.order, config) : config.order;
   const live = !!values.live;
-  let release = null;
-  if (live) {
-    try {
-      release = await acquireFileLock(RUN_LOCK, { timeoutMs: 15_000, label: 'agent-bridge live probe' });
-    } catch (error) {
-      fail(`Cannot run live probe: ${error?.message ?? error}`, 3);
-      return;
-    }
-  }
-  try {
-    const status = await probeAll({ config, order, live, refresh: !!values.refresh });
-    status.bridgeHome = BRIDGE_HOME;
-    if (values.json) printJson(status);
-    else process.stdout.write(`${formatStatus(status)}\n`);
-    return status;
-  } finally {
-    if (release) release();
-  }
+  const status = await probeStatus({ config, order, live, refresh: !!values.refresh, bridgeHome: BRIDGE_HOME });
+  if (values.json) printJson(status);
+  else process.stdout.write(`${formatStatus(status)}\n`);
+  if (status.liveProbe?.status === 'busy') process.exitCode = 3;
+  return status;
 }
 
 async function cmdRun(values, positionals) {
@@ -231,15 +216,12 @@ async function cmdSmoke(values) {
   if (!id) { fail('smoke requires --adapter <registered-agent-id>.'); return; }
   const config = loadConfig();
   if (!agentIds(config).includes(id)) { fail(`Unknown agent: ${id}`); return; }
-  let release = null;
-  try {
-    release = await acquireFileLock(RUN_LOCK, { timeoutMs: 15_000, label: 'agent-bridge smoke' });
-  } catch (error) {
-    fail(`Cannot run smoke: ${error?.message ?? error}`, 3);
-    return;
-  }
-  try {
-    const result = await runLiveProbe(id, { config });
+  const result = await probeSingle(id, config);
+  if (result.error?.kind === 'busy') {
+    if (values.json) printJson({ ok: false, ...result });
+    else fail(`Cannot run smoke: ${result.error.message}`, 3);
+    process.exitCode = 3;
+  } else {
     if (values.json) printJson(result);
     else {
       const lines = [
@@ -251,8 +233,6 @@ async function cmdSmoke(values) {
       process.stdout.write(`${lines.join('\n')}\n`);
     }
     process.exitCode = result.ok ? 0 : 1;
-  } finally {
-    if (release) release();
   }
 }
 

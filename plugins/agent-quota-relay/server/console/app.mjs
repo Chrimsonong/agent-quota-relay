@@ -218,7 +218,10 @@ function renderAdapters() {
     const heading = element('div', 'adapter-head');
     const badges = element('div', 'adapter-pills');
     const canRun = item.installed && !item.disabled;
-    badges.append(pill(item.disabled ? '已跳过' : item.installed ? '已安装' : '未安装', canRun ? 'ok' : 'muted'));
+    const availability = item.currentHost ? '当前主控' : item.disabled ? '已停用' : item.installed ? '已安装' : '未安装';
+    badges.append(pill(availability, canRun ? 'ok' : 'muted'));
+    const quotaLabel = { exhausted: '额度耗尽', unknown: '额度未知' }[item.quotaStatus];
+    if (canRun && quotaLabel) badges.append(pill(quotaLabel));
     if (!item.disabled && item.installed) {
       badges.append(pill({ ok: '已登录', missing: '未登录', unknown: '登录未知' }[item.auth] || '登录未知'));
     }

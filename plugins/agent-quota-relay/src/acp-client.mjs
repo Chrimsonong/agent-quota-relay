@@ -420,7 +420,7 @@ export async function runAcp({
   if (signal?.aborted) cancel();
 
   async function forceStop() {
-    if (signal) {
+    if (signal || process.platform === 'win32') {
       const treeStopped = await stopProcessTree(child.pid).catch(() => false);
       stopConfirmed = (await waitForClose(SHUTDOWN_GRACE_MS)) && treeStopped;
       if (!closed) {

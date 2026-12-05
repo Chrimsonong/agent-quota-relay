@@ -107,6 +107,14 @@ test('uses the documented fallback message when the server sends no error text',
   });
 });
 
+test('reports live probe contention separately from a settings conflict', async () => {
+  const message = '当前主控已有委派或试跑在运行。';
+  const client = makeClient(async () => jsonResponse(409, { error: 'probe-busy', message }));
+  await assert.rejects(client('POST', '/api/hosts/host-1/probe', { adapter: 'qoder' }), {
+    code: 'PROBE_BUSY', message, retryable: false,
+  });
+});
+
 test('maps a network failure to OFFLINE', async () => {
   const client = makeClient(async () => {
     throw new TypeError('fetch failed');

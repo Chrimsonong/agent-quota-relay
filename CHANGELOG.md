@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Aligned delegation instructions across adapters. Read tasks identify the workspace as read-only and prefer native file tools. Write tasks run the listed checks and report back for independent verification.
+- When a run holds the host lock, live status returns the available cached snapshot with a busy reason. The console and tray distinguish live-probe contention, the current controller, and unknown or exhausted quota.
+- An explicit provider quota reset now expires a cached exhaustion signal even when the underlying log entry is recent.
+- Windows now waits for bounded process-tree cleanup on cancellation and timeout, including ACP smoke probes. A tree that cannot be confirmed stopped still blocks unsafe writes.
+
 ## 0.5.2
 
 - Fixed false successes when an execution agent was denied access to required files. Permission denials now carry tool, path and reason; any denial fails a read run, and a denial inside the workspace or a declared read root fails a write run. Runs that previously reported success despite missing evidence now fail with `permission_denied`.

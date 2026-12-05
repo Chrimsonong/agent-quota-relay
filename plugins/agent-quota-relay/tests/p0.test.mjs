@@ -28,8 +28,9 @@ process.env.FAKE_CALL_LOG = CALL_LOG;
 
 const { runTask } = await import('../src/runner.mjs');
 const { acquireWorkspaceWriteLock } = await import('../src/workspace-lock.mjs');
-const { probeAdapter } = await import('../src/probe.mjs');
-const { saveModels } = await import('../src/config.mjs');
+const { probeAdapter, quotaFromState } = await import('../src/probe.mjs');
+const { RUN_LOCK, saveModels } = await import('../src/config.mjs');
+const { tryAcquireFileLock } = await import('../src/util.mjs');
 
 const FAKE_SOURCE = [
   "import fs from 'node:fs';",
@@ -497,6 +498,9 @@ test('read runs do not take the workspace write lock', async () => {
     const run = await runTask({ task: 'review', cwd: ws, mode: 'read', order: ['codebuddy'] });
     assert.equal(run.status, 'succeeded', JSON.stringify(run.error));
     assert.equal(run.result.adapter, 'codebuddy');
+    const prompt = fs.readFileSync(run.attempts[0].promptFile, 'utf8');
+    assert.match(prompt, /Workspace \(read-only\)/);
+    assert.match(prompt, /Use native file reading and search tools/);
   } finally {
     await release();
   }
@@ -530,6 +534,32 @@ test('status keeps historic provider payloads out of cooldown, quota and error o
   assert.doesNotMatch(JSON.stringify(status), /synthetic-private-marker|provider-output/);
 });
 
+test('a fresh quota log with a past reset no longer blocks the adapter', () => {
+  const observedAt = new Date(Date.now() - 60_000).toISOString();
+  const resetAt = new Date(Date.now() - 30_000).toISOString();
+  const staticInfo = { quota: { status: 'exhausted', observedAt, resetAt } };
+  assert.equal(quotaFromState('copilot', {}, null, staticInfo).status, 'unknown');
+});
+
+test('live CLI status returns cached status without invoking an agent while a run holds the lock', async () => {
+  resetHome();
+  writeConfig(baseAdapters({
+    codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
+  }));
+  const release = tryAcquireFileLock(RUN_LOCK);
+  assert.ok(release);
+  try {
+    const result = await runCli(['status', '--live', '--refresh', '--order', 'codebuddy', '--json'], process.env);
+    assert.equal(result.code, 3);
+    const status = JSON.parse(result.stdout);
+    assert.equal(status.liveProbe.status, 'busy');
+    assert.equal(status.adapters[0].id, 'codebuddy');
+    assert.deepEqual(readCalls(), []);
+  } finally {
+    release();
+  }
+});
+
 test('a write request with no verification command never launches an adapter', async () => {
   resetHome();
   writeConfig(baseAdapters({
@@ -552,6 +582,7 @@ test('saved write model is used at dispatch while a declared host cannot dispatc
   const ws = workspace();
   const run = await runTask({ task: 'write', cwd: ws, adapter: 'codebuddy', verify: ['node --version'] });
   assert.equal(run.result?.model, 'new-model', JSON.stringify(run.error));
+  assert.match(fs.readFileSync(run.attempts[0].promptFile, 'utf8'), /Run only the exact verification commands/);
   assert.ok(readCalls().some(({ args }) => args.includes('new-model')));
   const child = await runCli(
     ['run', '--task', 'self dispatch', '--cwd', ws, '--adapter', 'codebuddy', '--verify', 'node --version', '--force', '--json'],

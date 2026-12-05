@@ -17,6 +17,9 @@ export class BridgeError extends Error {
 }
 
 function fromStatus(status, payload) {
+  if (status === 409 && payload?.error === 'probe-busy') {
+    return new BridgeError('PROBE_BUSY', payload.message || '当前主控已有委派或试跑在运行。');
+  }
   const [code, fallback] = STATUS.get(status) || ['OPERATION_FAILED', '操作失败，请稍后重试。'];
   const message = typeof payload?.error === 'string' ? payload.error : typeof payload?.message === 'string' ? payload.message : fallback;
   return new BridgeError(code, message);

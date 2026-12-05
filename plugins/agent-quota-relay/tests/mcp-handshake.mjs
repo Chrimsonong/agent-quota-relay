@@ -133,6 +133,17 @@ try {
   assert(parsed.adapters.every((item) => typeof item.ready === 'boolean'), 'adapter entries need ready');
   assert(parsed.summary && Array.isArray(parsed.summary.ready), 'bridge_status needs a summary');
 
+  const lockPath = path.join(home, 'run.lock');
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' });
+  try {
+    const busy = await request('tools/call', { name: 'bridge_status', arguments: { live: true, adapter: 'qoder', refresh: true } });
+    const snapshot = JSON.parse(busy.result?.content?.[0]?.text || 'null');
+    assert(busy.result?.isError === true && snapshot?.liveProbe?.status === 'busy', 'busy live status should return a cached snapshot');
+    assert(snapshot.adapters.length === 1 && snapshot.adapters[0].id === 'qoder', 'cached snapshot should retain the adapter filter');
+  } finally {
+    fs.rmSync(lockPath);
+  }
+
   const config = await request('tools/call', { name: 'bridge_config', arguments: { action: 'get' } });
   const configText = config.result?.content?.[0]?.text || '';
   assert(configText.includes('"order"'), 'bridge_config did not return the config');

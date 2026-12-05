@@ -277,6 +277,15 @@ function showContent() {
 /* ---------------------------------------------------------------- render */
 
 function statusOf(adapter, mode) {
+  if (adapter.currentHost) {
+    return { key: 'off', text: '当前主控', dot: 'off', sub: '当前主控' };
+  }
+  if (adapter.disabled) {
+    return { key: 'off', text: '不可用', dot: 'off', sub: '已停用' };
+  }
+  if (adapter.quotaStatus === 'exhausted') {
+    return { key: 'cool', text: '额度耗尽', dot: 'cool', sub: adapter.cooldown?.until ? `冷却至 ${hhmm(adapter.cooldown.until)}` : '额度耗尽' };
+  }
   if (adapter.cooldown) {
     return {
       key: 'cool',
@@ -288,14 +297,13 @@ function statusOf(adapter, mode) {
   if (adapter.installed === false) {
     return { key: 'missing', text: '未安装', dot: 'off', sub: '未安装' };
   }
-  if (adapter.disabled) {
-    return { key: 'off', text: '不可用', dot: 'off', sub: '已停用' };
-  }
   if (adapter.auth === 'missing') {
     return { key: 'off', text: '不可用', dot: 'off', sub: '未登录' };
   }
   if (adapter.ready === true) {
-    const sub = adapter.auth === 'ok' ? baseSubtitle(adapter.id, mode) : '登录待首次调用确认';
+    const notes = [adapter.auth === 'ok' ? baseSubtitle(adapter.id, mode) : '登录待首次调用确认'];
+    if (adapter.quotaStatus === 'unknown') notes.push('额度未知');
+    const sub = notes.filter(Boolean).join(' · ');
     return { key: 'ok', text: '就绪', dot: 'ok', sub };
   }
   if (adapter.lastError) {
@@ -640,6 +648,7 @@ async function onProbeAll() {
         });
       } catch (error) {
         results.push({ label, ok: false, detail: error?.message || '试跑失败。' });
+        if (error?.code === 'PROBE_BUSY') break;
       }
     }
   } finally {

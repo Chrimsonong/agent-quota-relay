@@ -14,18 +14,16 @@ import {
   saveModels,
   saveOrder,
 } from '../src/config.mjs';
-import { probeAll, runLiveProbe } from '../src/probe.mjs';
+import { probeStatus } from '../src/probe.mjs';
 import { cancelRun, formatRun, interruptedStop, isTerminal, isValidRunId, readRun } from '../src/runner.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
-  acquireFileLock,
   newId,
   nowIso,
   sleep,
   truncate,
   writeJson,
 } from '../src/util.mjs';
-import { RUN_LOCK } from '../src/config.mjs';
 import { workspaceStateConflict } from '../src/workspace-lock.mjs';
 import { normalizeStage } from '../src/stage.mjs';
 
@@ -309,29 +307,13 @@ async function startRun(args) {
 async function statusTool(args) {
   const config = loadConfig();
   const live = !!args.live;
-  let release = null;
-  if (live) {
-    try {
-      release = await acquireFileLock(RUN_LOCK, { timeoutMs: 5_000, label: 'agent-bridge status' });
-    } catch (error) {
-      return textResult(`Cannot run live probe while another run is active: ${error?.message ?? error}`, true);
-    }
+  let order = Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order, config) : config.order;
+  if (live && args.adapter) {
+    if (!agentIds(config).includes(args.adapter)) return textResult(`Unknown agent: ${args.adapter}`, true);
+    order = [args.adapter];
   }
-  try {
-    const order = Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order, config) : config.order;
-    if (live && args.adapter) {
-      if (!agentIds(config).includes(args.adapter)) return textResult(`Unknown agent: ${args.adapter}`, true);
-      const configWithOne = { ...config, order: [args.adapter] };
-      const status = await probeAll({ config: configWithOne, order: [args.adapter], live: true, refresh: !!args.refresh });
-      status.bridgeHome = BRIDGE_HOME;
-      return textResult(status);
-    }
-    const status = await probeAll({ config, order, live, refresh: !!args.refresh });
-    status.bridgeHome = BRIDGE_HOME;
-    return textResult(status);
-  } finally {
-    if (release) release();
-  }
+  const status = await probeStatus({ config, order, live, refresh: !!args.refresh, bridgeHome: BRIDGE_HOME });
+  return textResult(status, status.liveProbe?.status === 'busy');
 }
 
 async function reportTool(args) {

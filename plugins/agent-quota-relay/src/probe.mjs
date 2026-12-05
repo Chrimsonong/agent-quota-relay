@@ -1,4 +1,4 @@
-import { BRIDGE_HOST, loadConfig, resolveAdapterBin } from './config.mjs';
+import { BRIDGE_HOST, RUN_LOCK, loadConfig, resolveAdapterBin } from './config.mjs';
 import { SMOKE_PROMPT, buildInvocation, executeInvocation, getAgentAdapter } from './adapters.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,7 +12,9 @@ import {
   recordLedger,
   updateAdapterState,
 } from './state.mjs';
-import { nowIso, runProcess, truncate } from './util.mjs';
+import { acquireFileLock, nowIso, runProcess, truncate } from './util.mjs';
+
+export const LIVE_PROBE_BUSY_MESSAGE = 'A Relay task or live probe already holds this host’s run lock. Use the available status or check the active run.';
 
 // Providers that report "monthly quota" without a reset timestamp never give us
 // a hard expiry, so an observed exhaustion stays authoritative for one day and
@@ -75,8 +77,8 @@ export function quotaFromState(id, state, cooldown, staticInfo) {
     // Cached log evidence with no reset timestamp expires after a day; an
     // explicit future reset keeps older evidence authoritative until then.
     const fresh = Number.isFinite(observed) && Date.now() - observed < EXHAUSTED_TTL_MS;
-    const resetPending = Number.isFinite(reset) && reset > Date.now();
-    if (Number.isFinite(observed) && observed >= successAt && (fresh || resetPending)) {
+    const stillValid = Number.isFinite(reset) ? reset > Date.now() : fresh;
+    if (Number.isFinite(observed) && observed >= successAt && stillValid) {
       hints.push({
         status: 'exhausted',
         remaining: null,
@@ -170,6 +172,7 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
     source: cfg.source || adapter.source || 'builtin',
     installed: !!resolved.available,
     disabled: resolved.reason === 'disabled in config' || currentHost,
+    currentHost,
     entry: resolved.entry || null,
     entryKind: resolved.kind || null,
     version: staticInfo.version || null,
@@ -214,6 +217,33 @@ export async function probeAdapter(id, { config = loadConfig(), live = false, re
     }
   }
   return item;
+}
+
+async function withLiveProbeLock(probe) {
+  let release;
+  try {
+    release = await acquireFileLock(RUN_LOCK, { timeoutMs: 500, label: 'agent-bridge live probe' });
+  } catch (error) {
+    if (error.code !== 'LOCK_BUSY') throw error;
+    return { error: { kind: 'busy', message: LIVE_PROBE_BUSY_MESSAGE } };
+  }
+  try {
+    return await probe();
+  } finally {
+    release();
+  }
+}
+
+export async function probeStatus(options) {
+  if (!options.live) return probeAll(options);
+  const outcome = await withLiveProbeLock(() => probeAll(options));
+  if (!outcome.error) return outcome;
+  const status = await probeAll({ ...options, live: false, refresh: false, cachedOnly: true });
+  return { ...status, liveProbe: { status: 'busy', message: outcome.error.message } };
+}
+
+export async function probeSingle(id, config) {
+  return withLiveProbeLock(() => runLiveProbe(id, { config }));
 }
 
 export async function runLiveProbe(id, { config = loadConfig(), resolved = null } = {}) {
@@ -312,7 +342,7 @@ export async function probeAll(options = {}) {
     adapters: items.map((item, index) => ({ ...item, order: index + 1 })),
     summary: {
       ready: items.filter((i) => i.ready).map((i) => i.id),
-      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.id === BRIDGE_HOST ? 'current host' : i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.supported === false ? `${i.transport} unsupported` : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
+      blocked: items.filter((i) => !i.ready).map((i) => ({ id: i.id, reason: i.currentHost ? 'current host' : i.disabled ? 'disabled' : !i.installed ? 'not installed' : i.supported === false ? `${i.transport} unsupported` : i.cooldown ? `cooldown:${i.cooldown.kind}` : i.auth === 'missing' ? 'not authenticated' : i.quota.status === 'exhausted' ? 'quota exhausted' : 'unknown' })),
     },
   };
 }
@@ -320,6 +350,7 @@ export async function probeAll(options = {}) {
 export function formatStatus(status) {
   const lines = [];
   lines.push(`Agent Bridge - ${status.generatedAt}`);
+  if (status.liveProbe?.status === 'busy') lines.push(`Live probe skipped: ${status.liveProbe.message}`);
   lines.push(`order: ${status.order.join(' → ')}`);
   for (const mode of ['write', 'read']) {
     if (status.routing?.[mode]) lines.push(`${mode}: ${status.routing[mode].join(' → ')}`);

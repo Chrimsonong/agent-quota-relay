@@ -154,6 +154,16 @@ test('local console saves isolated settings, exposes official reward entries, an
   assert.doesNotMatch(JSON.stringify(history.data), /private task result|verify\.mjs|proof\.txt/);
 
   assert.equal((await api('/api/hosts/codex/quota', { method: 'POST', body: { adapter: 'codebuddy' } })).status, 404);
+  const lockPath = path.join(path.dirname(configFile), 'run.lock');
+  fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' });
+  try {
+    const busy = await api('/api/hosts/codex/probe', { method: 'POST', body: { adapter: 'codebuddy' } });
+    assert.equal(busy.status, 409);
+    assert.equal(busy.data.error, 'probe-busy');
+    assert.equal((await api('/api/hosts/codex')).status, 200);
+  } finally {
+    fs.rmSync(lockPath);
+  }
   const probe = await api('/api/hosts/codex/probe', { method: 'POST', body: { adapter: 'codebuddy' } });
   assert.equal(probe.data.ok, true);
 });

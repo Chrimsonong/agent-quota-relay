@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -423,7 +423,7 @@ export function runProcess({
 
     const timer = setTimeout(() => {
       timedOut = true;
-      if (signal) { void stop(); return; }
+      if (signal || process.platform === 'win32') { void stop(); return; }
       killTree(child.pid);
       forceTimer = setTimeout(() => finish(-1, 'SIGKILL'), 5000);
     }, Math.max(1000, timeoutMs));
@@ -460,12 +460,13 @@ function waitForProcessClose(child, timeoutMs) {
 /** The caller must put a controlled child in its own process group on POSIX. */
 export async function stopProcessTree(pid) {
   if (process.platform === 'win32') {
-    const result = await runProcess({
-      command: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
-      args: ['/pid', String(pid), '/T', '/F'],
-      timeoutMs: 5000,
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    // Enumerating a large Windows process table can take longer than the child shutdown grace period.
+    // Time out the helper directly so a stalled taskkill does not launch another tree-termination helper.
+    return new Promise((resolve) => {
+      execFile(taskkill, ['/pid', String(pid), '/T', '/F'], { timeout: 15_000, windowsHide: true },
+        (error) => resolve(!error));
     });
-    return result.code === 0 && !result.timedOut;
   }
   try { process.kill(-pid, 'SIGTERM'); } catch (error) { return error?.code === 'ESRCH'; }
   for (let attempt = 0; attempt < 20; attempt += 1) {
@@ -533,7 +534,7 @@ export async function acquireFileLock(lockFile, { timeoutMs = 30_000, staleMs, l
     await sleep(400);
   }
   const holder = readJsonSync(lockFile, {});
-  throw new Error(`${label} busy: held by pid ${holder.pid ?? 'unknown'} since ${holder.at ?? 'unknown'}`);
+  throw Object.assign(new Error(`${label} busy: held by pid ${holder?.pid ?? 'unknown'} since ${holder?.at ?? 'unknown'}`), { code: 'LOCK_BUSY' });
 }
 
 export function isGitRepo(cwd) {
