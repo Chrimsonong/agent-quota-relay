@@ -260,7 +260,9 @@ function parseCopilot({ id, model, mode, code, timedOut, durationMs, stdout, std
   const text = messages.at(-1) || '';
   const usage = readUsageFile(usageFile);
   const exitCode = result?.exitCode ?? code;
-  const ok = !sessionError && exitCode === 0;
+  // A result record emitted just before a kill must not count as success; every
+  // other parser in this file also gates on `timedOut`.
+  const ok = !timedOut && !sessionError && exitCode === 0;
   let error = null;
   if (!ok) {
     const data = sessionError?.data || {};
@@ -272,7 +274,8 @@ function parseCopilot({ id, model, mode, code, timedOut, durationMs, stdout, std
       text: [data.message, data.errorType, text].filter(Boolean).join('\n'),
     });
     const status = Number(data.statusCode);
-    if (status === 401 || status === 403) error = { ...base, kind: 'auth' };
+    if (timedOut) error = base;
+    else if (status === 401 || status === 403) error = { ...base, kind: 'auth' };
     else if (data.errorType === 'quota' || status === 402 || status === 429) {
       error = { ...base, kind: 'quota', resetAt: base.resetAt || parseResetAt(data.message) };
     } else error = base;
@@ -601,11 +604,18 @@ export const ADAPTERS = {
         timeoutMs,
       });
       const version = `${versionRun.stdout}\n${versionRun.stderr}`.match(/\d+\.\d+\.\d+/)?.[0] || null;
+      // cleanChildEnv strips credential-shaped variables (including these three)
+      // from the CLI child, and this adapter does not re-inject them. Seeing a
+      // token in the bridge's own environment therefore says nothing about the
+      // child's auth state, so report 'unknown' instead of a false 'ok'.
       const tokenEnv = ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'].filter((k) => !!process.env[k]);
       const providers = path.join(os.homedir(), '.copilot', 'providers.json');
       const warnings = [];
       if (fs.existsSync(providers)) {
         warnings.push('~/.copilot/providers.json exists: GitHub-hosted models are disabled in this CLI (BYOK takes over).');
+      }
+      if (tokenEnv.length > 0) {
+        warnings.push(`${tokenEnv.join('/')} is set for the bridge but is not passed to the agent; use the CLI's own login.`);
       }
       const quotaHint = readCopilotLogQuotaHint();
       if (quotaHint) {
@@ -613,10 +623,10 @@ export const ADAPTERS = {
       }
       return {
         version,
-        auth: tokenEnv.length > 0 ? 'ok' : 'unknown',
+        auth: 'unknown',
         quota: quotaHint,
         notes: [
-          tokenEnv.length > 0 ? `token from ${tokenEnv.join('/')}` : 'OAuth login state is verified on first live call',
+          'OAuth login state is verified on first live call',
           quotaHint
             ? `quota signal from ${quotaHint.source}`
             : 'no recent local quota error; remaining quota is only visible in the provider response',

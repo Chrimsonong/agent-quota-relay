@@ -337,6 +337,29 @@ test('a timed-out launched CLI stops the run and keeps timeout evidence', async 
   assert.ok(!run.attempts.some((a) => a.adapter === 'codebuddy'));
 });
 
+test('built-in attempt timeouts inherit legacy policy and honor explicit overrides', async () => {
+  resetHome();
+  const configFile = path.join(TEST_HOME, 'config.json');
+  const qoder = adapterEntry(fakePath('ok', 'qoder'), ['m1']);
+  const request = { task: 'inspect', cwd: workspace(), mode: 'read', adapter: 'qoder' };
+  for (const { version, adapterTimeout, requestTimeout, expected } of [
+    { version: 1, adapterTimeout: 900, expected: 5 },
+    { expected: 5 },
+    { version: 1, adapterTimeout: 7, expected: 7 },
+    { version: 2, adapterTimeout: 900, expected: 900 },
+    { version: 2, adapterTimeout: 7, requestTimeout: 4, expected: 4 },
+  ]) {
+    fs.writeFileSync(configFile, JSON.stringify({
+      version,
+      policy: { timeoutSec: 5 },
+      adapters: baseAdapters({ qoder: { ...qoder, timeoutSec: adapterTimeout } }),
+    }));
+    const run = await runTask({ ...request, timeoutSec: requestTimeout });
+    assert.equal(run.status, 'succeeded', run.error?.message);
+    assert.equal(run.attempts[0].timeoutSec, expected);
+  }
+});
+
 test('a failed verify stops the run even when workspace snapshots look unchanged', async () => {
   resetHome();
   writeConfig(baseAdapters({

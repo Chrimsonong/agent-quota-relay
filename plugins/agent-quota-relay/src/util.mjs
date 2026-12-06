@@ -396,6 +396,7 @@ export function runProcess({
         code,
         signal: exitSignal,
         stdout: outTruncated ? `[output truncated]\n${stdout}` : stdout,
+        stdoutTruncated: outTruncated,
         stderr: errTruncated ? `[output truncated]\n${stderr}` : stderr,
         timedOut,
         stopConfirmed,

@@ -751,10 +751,13 @@ node .\plugins\agent-quota-relay\bin\agent-bridge.mjs registry on
 
 配置保存在当前主控状态目录下的 `config.json`，首次运行会自动生成。Codex 默认路径是 `%USERPROFILE%\.codex\agent-bridge\config.json`。
 
+配置文件损坏或关键字段类型错误时，相应操作会报错。按诊断中的路径修复 `config.json`，或先备份并移走该文件以便重新生成。MCP 服务可以在修复后直接重试。
+
 关键字段：
 
 ```jsonc
 {
+  "version": 2,
   "order": ["opencode", "qoder", "codebuddy", "copilot", "trae"],
   "routing": { "write": ["..."], "read": ["..."] },
   "policy": {
@@ -775,6 +778,10 @@ node .\plugins\agent-quota-relay\bin\agent-bridge.mjs registry on
 ```
 
 主控也可以通过 `bridge_config` 的 `get`、`set_order`、`set_models` 读取和修改。
+
+单次尝试先使用请求中的 `timeout_sec`（CLI 为 `--timeout`），再使用适配器的 `timeoutSec`，最后继承 `policy.timeoutSec`（默认 900 秒）。接受 1 至 86400 秒，尝试详情会记录实际采用的值。旧版及无版本配置中的内置适配器 `timeoutSec: 900` 按旧默认值继承全局配置。需要显式将某个适配器固定为 900 秒时，请设置 `"version": 2` 并保留该适配器的 `timeoutSec: 900`。保存设置时会更新配置版本。
+
+省略任务的 `mode` 时默认 `write`。显式传入时只接受 `read` 或 `write`。已授权的跨盘 `read_roots` 适用于 ACP 读取，请求编辑或执行时仍受工作区约束。
 
 ### 状态目录
 
@@ -837,6 +844,7 @@ node tools\handoff-manifest.mjs verify --file <文件>
 - `verify` 命令通过 `cmd.exe /d /s /c` 执行。含复杂引号的命令建议改写成脚本文件。
 - 崩溃恢复是「把上次未完成的 run 标为 interrupted」，不会自动重跑。
 - 超时后进程树会被强制结束，该次尝试一律判失败，即使 CLI 已经打印了结果。
+- 工作区文件证据达到采集上限或遇到无法读取的文件时，运行详情会标记证据不完整。此时应直接检查工作区再判断改动范围。
 - 部分 CLI（尤其 TRAE）会自行追加额外检查，任务写得越开放耗时越长。任务里明确「只跑这一条验收命令，通过就停」能显著缩短时间；默认单次超时 900 秒。
 - **安装目录是副本**：改完插件源码必须重新安装，否则 Codex 仍加载旧副本。
 - Windows 专属：路径、`.cmd` 处理、`taskkill` 都按 Windows 实现；需要 Node.js 22 或更高版本。
@@ -851,6 +859,8 @@ npm run test:mcp
 ```
 
 `npm test` 是完整测试套件，也是 CI 使用的入口；`npm run test:ci` 是更快的精选子集。提交改动前请至少跑完整套件和 MCP 握手，并确认没有把凭据、个人路径或真实任务日志写进仓库。
+
+MCP 握手默认使用隔离配置，不探测本机供应商 CLI。需要同时检查已安装 CLI 的静态探测时，可设置 `BRIDGE_MCP_PROBE_INSTALLED=1` 后运行 `npm run test:mcp`。
 
 贡献说明见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)，社区行为见 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
 

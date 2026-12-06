@@ -5,7 +5,9 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -14,7 +16,18 @@ const server = process.env.MCP_SERVER
   ? path.resolve(process.env.MCP_SERVER)
   : path.join(root, 'server', 'mcp-server.mjs');
 const serverRoot = path.dirname(path.dirname(server));
-const home = path.join(process.env.TEMP || root, `ab-mcp-test-${Date.now()}`);
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'ab-mcp-test-'));
+const home = path.join(sandbox, 'home');
+const workspace = path.join(sandbox, 'workspace');
+const configFile = path.join(home, 'config.json');
+fs.mkdirSync(home);
+fs.mkdirSync(workspace);
+const fixtureConfig = JSON.stringify({
+  adapters: process.env.BRIDGE_MCP_PROBE_INSTALLED === '1' ? {} : Object.fromEntries(
+    ['opencode', 'qoder', 'codebuddy', 'copilot', 'trae'].map((id) => [id, { enabled: false }]),
+  ),
+});
+fs.writeFileSync(configFile, fixtureConfig);
 const customRegistry = process.env.BRIDGE_MCP_REGISTRY || null;
 const expectedAgents = customRegistry ? 6 : 5;
 if (customRegistry) {
@@ -24,12 +37,12 @@ if (customRegistry) {
     enabled: true,
     agents: {
       'mcp-custom': {
-        id: 'mcp-custom', label: 'MCP Custom', transport: 'cli', enabled: false,
-        command: [process.execPath, '-e', 'console.log("9.9.9")'],
+        id: 'mcp-custom', label: 'MCP Custom', transport: 'cli', enabled: true,
+        command: [process.execPath, path.join(root, 'tests', 'fixtures', 'bridge-result-agent.mjs')],
         stdin: 'prompt',
-        models: { smoke: ['model-a'] },
+        models: { read: ['model-a'], smoke: ['model-a'] },
         capabilities: { read: true, write: true },
-        cli: { args: [], output: { profile: 'bridge-result-v1' } },
+        cli: { args: ['--mode', '{{mode}}'], output: { profile: 'bridge-result-v1' } },
       },
     },
     controllers: {},
@@ -41,6 +54,7 @@ const child = spawn(process.execPath, [server], {
   stdio: ['pipe', 'pipe', 'pipe'],
   env: { ...process.env, AGENT_BRIDGE_HOME: home },
 });
+const closed = once(child, 'close');
 
 let buffer = '';
 const pending = new Map();
@@ -68,7 +82,7 @@ const stderr = [];
 child.stderr.setEncoding('utf8');
 child.stderr.on('data', (chunk) => stderr.push(chunk));
 
-function request(method, params) {
+function request(method, params, framed = false) {
   const id = nextId++;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -81,7 +95,14 @@ function request(method, params) {
         resolve(message);
       },
     });
-    child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+    const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    if (!framed) {
+      child.stdin.write(`${body}\n`);
+      return;
+    }
+    const cut = body.indexOf(Buffer.from('中')) + 1;
+    child.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`), body.subarray(0, cut)]));
+    setTimeout(() => child.stdin.write(body.subarray(cut)), 25);
   });
 }
 
@@ -133,6 +154,35 @@ try {
   assert(parsed.adapters.every((item) => typeof item.ready === 'boolean'), 'adapter entries need ready');
   assert(parsed.summary && Array.isArray(parsed.summary.ready), 'bridge_status needs a summary');
 
+  const invalid = await request('tools/call', {
+    name: 'bridge_run', arguments: { task: 'fixture', cwd: workspace, mode: '' },
+  });
+  assert(invalid.result?.isError && invalid.result.content[0].text.includes('mode must'), 'MCP must reject empty mode');
+  for (const broken of ['{broken', '{"policy":null}']) {
+    fs.writeFileSync(configFile, broken);
+    const response = await request('tools/call', { name: 'bridge_status', arguments: {} });
+    assert(response.error?.code === -32603 && response.error.message.includes(configFile), 'config error must include a path');
+  }
+  fs.writeFileSync(configFile, fixtureConfig);
+  const repaired = await request('tools/call', { name: 'bridge_config', arguments: { action: 'get' } });
+  assert(!repaired.error && repaired.result?.isError === false, 'config should recover in the same MCP process');
+
+  if (customRegistry) {
+    const task = '中文夹具';
+    const started = await request('tools/call', {
+      name: 'bridge_run', arguments: { task, cwd: workspace, mode: 'read', adapter: 'mcp-custom', timeout_sec: 20 },
+    }, true);
+    const run = JSON.parse(started.result?.content?.[0]?.text || 'null');
+    assert(run?.run_id, 'bridge_run should return a run ID');
+    const waited = await request('tools/call', { name: 'bridge_wait', arguments: { run_id: run.run_id } });
+    const waitedRun = JSON.parse(waited.result?.content?.[0]?.text || 'null');
+    assert(waitedRun?.status === 'succeeded' && waitedRun.attempts[0]?.timeout_sec === 20, 'worker should succeed with the requested timeout');
+    const result = await request('tools/call', { name: 'bridge_report', arguments: { run_id: run.run_id } });
+    const report = JSON.parse(result.result?.content?.[0]?.text || 'null');
+    assert(report?.full?.request?.task === task, 'worker must receive the intact multibyte payload');
+    assert(!fs.existsSync(path.join(workspace, 'cli-result.txt')), 'read-mode fixture must not write');
+  }
+
   const lockPath = path.join(home, 'run.lock');
   fs.writeFileSync(lockPath, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }), { flag: 'wx' });
   try {
@@ -170,5 +220,9 @@ try {
   process.exitCode = 1;
 } finally {
   child.stdin.end();
-  setTimeout(() => child.kill(), 500);
+  const timer = setTimeout(() => child.kill(), 500);
+  try { await closed; } finally {
+    clearTimeout(timer);
+    fs.rmSync(sandbox, { recursive: true, force: true });
+  }
 }

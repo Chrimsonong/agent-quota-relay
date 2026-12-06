@@ -71,7 +71,7 @@ Run options:
   --order <ids>              comma-separated adapter order
   --adapter <id>             use only this adapter
   --model <model>            override the adapter model
-  --timeout <seconds>        per-attempt timeout (default 900)
+  --timeout <seconds>        override the per-attempt adapter or policy timeout
   --max-attempts <n>         total attempts across adapters (default 4)
   --force                    ignore cooldowns/auth/quota preflight blocks
   --id <run-id>              explicit run id (used by the MCP server)
@@ -147,6 +147,7 @@ async function cmdRun(values, positionals) {
   if (values['request-file']) {
     try {
       request = JSON.parse(fs.readFileSync(path.resolve(values['request-file']), 'utf8'));
+      if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('Expected a JSON object.');
     } catch (error) {
       fail(`Cannot read request file: ${error?.message ?? error}`);
       return;
@@ -164,23 +165,29 @@ async function cmdRun(values, positionals) {
     fail('Missing --task, --task-file, or --request-file.');
     return;
   }
-  const run = await runTask({
-    ...request,
-    task,
-    cwd: values.cwd || request.cwd || positionals[0] || process.cwd(),
-    mode: values.mode || request.mode || 'write',
-    readRoots: values['read-root'] ?? request.readRoots ?? [],
-    verify: values.verify ?? request.verify ?? [],
-    order: values.order
-      ? (request.stage === undefined ? orderList(values.order, loadConfig()) : values.order.split(/[,\s]+/).filter(Boolean))
-      : request.order,
-    adapter: values.adapter || request.adapter,
-    model: values.model || request.model,
-    timeoutSec: values.timeout || request.timeoutSec,
-    maxAttempts: values['max-attempts'] || request.maxAttempts,
-    force: !!values.force || !!request.force,
-    id: values.id || request.id,
-  });
+  let run;
+  try {
+    run = await runTask({
+      ...request,
+      task,
+      cwd: values.cwd || request.cwd || positionals[0] || process.cwd(),
+      mode: values.mode ?? request.mode,
+      readRoots: values['read-root'] ?? request.readRoots ?? [],
+      verify: values.verify ?? request.verify ?? [],
+      order: values.order
+        ? (request.stage === undefined ? orderList(values.order, loadConfig()) : values.order.split(/[,\s]+/).filter(Boolean))
+        : request.order,
+      adapter: values.adapter || request.adapter,
+      model: values.model || request.model,
+      timeoutSec: values.timeout ?? request.timeoutSec,
+      maxAttempts: values['max-attempts'] || request.maxAttempts,
+      force: !!values.force || !!request.force,
+      id: values.id || request.id,
+    });
+  } catch (error) {
+    fail(`Bridge run failed to start: ${error?.message ?? error}`);
+    return;
+  }
   if (values.json) printJson(run);
   else process.stdout.write(`${formatRun(run)}\n`);
   process.exitCode = run.status === 'succeeded' ? 0 : 1;
@@ -511,6 +518,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  process.stderr.write(`${error?.stack || error}\n`);
+  process.stderr.write(`${error?.code === 'CONFIG_INVALID' ? error.message : error?.stack || error}\n`);
   process.exitCode = 1;
 });

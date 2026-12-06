@@ -11,11 +11,12 @@ import {
   bridgePaths,
   loadConfig,
   normalizeOrder,
+  parseRunTimeout,
   saveModels,
   saveOrder,
 } from '../src/config.mjs';
 import { probeStatus } from '../src/probe.mjs';
-import { cancelRun, formatRun, interruptedStop, isTerminal, isValidRunId, readRun } from '../src/runner.mjs';
+import { cancelRun, formatRun, interruptedStop, isTerminal, isValidRunId, parseRunMode, readRun } from '../src/runner.mjs';
 import { latestRunId } from '../src/state.mjs';
 import {
   newId,
@@ -79,7 +80,7 @@ const TOOLS = [
           additionalProperties: false,
         },
         model: { type: 'string', description: 'Override model for this run.' },
-        timeout_sec: { type: 'number', description: 'Per-attempt timeout in seconds (default 900).' },
+        timeout_sec: { type: 'number', minimum: 1, maximum: 86400, description: 'Override the per-attempt adapter or policy timeout in seconds.' },
         max_attempts: { type: 'number', description: 'Total attempts across adapters (default 4).' },
         force: { type: 'boolean', description: 'Ignore auth/quota/cooldown preflight blocks.' },
         wait_seconds: { type: 'number', description: 'How long to wait for completion before returning run_id (default 20, max 90).' },
@@ -173,14 +174,17 @@ function summarizeRun(run) {
       model: a.model,
       status: a.status,
       duration_ms: a.durationMs,
+      ...(a.timeoutSec === undefined ? {} : { timeout_sec: a.timeoutSec }),
       error: a.error ? { kind: a.error.kind, message: truncate(a.error.message, 900) } : null,
       verify: (a.verify || []).map((v) => ({ command: v.command, ok: v.ok, code: v.code })),
       changed_files: a.evidence?.changedFiles || [],
+      ...(a.evidence?.incomplete ? { evidence_incomplete: true } : {}),
       candidate_report_available: a.status === 'failed' && typeof a.result?.text === 'string' && !!a.result.text.trim(),
       report: truncate(a.result?.text || '', 2500),
     })),
     changed_files: run.evidence?.summary?.changedFiles || run.result?.changedFiles || [],
     changed_during_run: run.evidence?.summary?.changedDuringRun || [],
+    ...(run.evidence?.summary?.incomplete ? { evidence_incomplete: true } : {}),
     push_detected: !!run.evidence?.summary?.pushDetected,
     logs: path.join(BRIDGE_HOME, 'logs', run.id),
     run_file: path.join(RUNS_DIR, run.id, 'run.json'),
@@ -208,6 +212,16 @@ async function waitForRun(id, seconds) {
 }
 
 async function startRun(args) {
+  let mode, timeoutSec;
+  try {
+    mode = parseRunMode(args.mode);
+    if (args.timeout_sec !== undefined && typeof args.timeout_sec !== 'number') {
+      throw new Error('timeout_sec must be a number.');
+    }
+    timeoutSec = parseRunTimeout(args.timeout_sec, 'timeout_sec');
+  } catch (error) {
+    return textResult(error.message, true);
+  }
   const config = loadConfig();
   const id = newId('run');
   const cwd = path.resolve(String(args.cwd));
@@ -222,7 +236,7 @@ async function startRun(args) {
   let stage;
   try {
     stage = normalizeStage(args.stage);
-    if (stage && args.mode === 'read') throw new Error('Staged runs require write mode.');
+    if (stage && mode === 'read') throw new Error('Staged runs require write mode.');
   } catch (error) {
     return textResult(error.message, true);
   }
@@ -234,13 +248,13 @@ async function startRun(args) {
     id,
     task,
     cwd,
-    mode: args.mode === 'read' ? 'read' : 'write',
+    mode,
     readRoots: Array.isArray(args.read_roots) ? args.read_roots.map(String) : [],
     verify: Array.isArray(args.verify) ? args.verify.map(String) : [],
     order: stage ? args.order : (Array.isArray(args.order) && args.order.length ? normalizeOrder(args.order, config) : undefined),
     adapter: args.adapter || undefined,
     model: args.model || undefined,
-    timeoutSec: args.timeout_sec,
+    timeoutSec,
     maxAttempts: args.max_attempts,
     force: !!args.force,
     ...(stage ? { stage } : {}),
@@ -455,41 +469,75 @@ async function handleMessage(message) {
   }
 }
 
-let buffer = '';
-function consumeBuffer() {
-  while (true) {
-    if (buffer.startsWith('Content-Length:')) {
-      const headerEnd = buffer.indexOf('\r\n\r\n');
-      if (headerEnd === -1) return;
-      const header = buffer.slice(0, headerEnd);
-      const match = header.match(/Content-Length:\s*(\d+)/i);
-      if (!match) {
-        buffer = buffer.slice(headerEnd + 4);
-        continue;
-      }
-      const length = Number(match[1]);
-      const start = headerEnd + 4;
-      if (buffer.length < start + length) return;
-      const payload = buffer.slice(start, start + length);
-      buffer = buffer.slice(start + length);
-      try { void handleMessage(JSON.parse(payload)); } catch (error) { console.error(`[agent-bridge] bad JSON: ${error.message}`); }
-      continue;
-    }
-    const newline = buffer.indexOf('\n');
-    if (newline === -1) return;
-    const line = buffer.slice(0, newline).trim();
-    buffer = buffer.slice(newline + 1);
-    if (!line) continue;
-    try { void handleMessage(JSON.parse(line)); } catch (error) { console.error(`[agent-bridge] bad JSON line: ${error.message}`); }
+// Content-Length counts bytes, not characters. Keep the read buffer as a Buffer
+// so a non-ASCII payload (Chinese prompt text, escaped code) is sliced by the
+// same unit the header declares.
+const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+const MAX_HEADER_BYTES = 8 * 1024;
+const FRAME_HEADER_END = Buffer.from('\r\n\r\n', 'latin1');
+const FRAME_LENGTH_PREFIX = 'content-length:';
+let buffer = Buffer.alloc(0);
+let framingFailed = false;
+
+function rejectFraming(message) {
+  framingFailed = true;
+  buffer = Buffer.alloc(0);
+  process.stdin.pause();
+  // An invalid frame boundary cannot be resynchronized safely.
+  const error = { jsonrpc: '2.0', id: null, error: { code: -32700, message } };
+  process.stdout.write(`${JSON.stringify(error)}\n`, () => process.exit(1));
+}
+
+function dispatchFrame(payload) {
+  try {
+    void handleMessage(JSON.parse(payload.toString('utf8')));
+  } catch {
+    send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Invalid JSON message.' } });
   }
 }
 
-process.stdin.setEncoding('utf8');
+function consumeBuffer() {
+  while (buffer.length > 0) {
+    if (buffer.toString('latin1', 0, FRAME_LENGTH_PREFIX.length).toLowerCase() === FRAME_LENGTH_PREFIX) {
+      const headerEnd = buffer.indexOf(FRAME_HEADER_END);
+      if (headerEnd > MAX_HEADER_BYTES || (headerEnd === -1 && buffer.length > MAX_HEADER_BYTES + FRAME_HEADER_END.length - 1)) {
+        return rejectFraming('Content-Length header exceeds 8 KiB.');
+      }
+      if (headerEnd === -1) return;
+      const lengths = buffer.toString('latin1', 0, headerEnd).split('\r\n')
+        .filter((line) => /^content-length:/i.test(line));
+      const match = lengths.length === 1 && /^content-length:[ \t]*([0-9]+)[ \t]*$/i.exec(lengths[0]);
+      const start = headerEnd + FRAME_HEADER_END.length;
+      const length = match ? Number(match[1]) : NaN;
+      if (!Number.isSafeInteger(length) || length < 1 || length > MAX_FRAME_BYTES) {
+        return rejectFraming('Content-Length must specify one body between 1 byte and 8 MiB.');
+      }
+      if (buffer.length < start + length) return;
+      const payload = buffer.subarray(start, start + length);
+      buffer = buffer.subarray(start + length);
+      dispatchFrame(payload);
+      continue;
+    }
+    const newline = buffer.indexOf(0x0a);
+    if (newline > MAX_FRAME_BYTES || (newline === -1 && buffer.length > MAX_FRAME_BYTES)) {
+      return rejectFraming('NDJSON message exceeds 8 MiB.');
+    }
+    if (newline === -1) return;
+    const line = buffer.subarray(0, newline);
+    buffer = buffer.subarray(newline + 1);
+    if (!line.toString('utf8').trim()) continue;
+    dispatchFrame(line);
+  }
+}
+
 process.stdin.on('data', (chunk) => {
-  buffer += chunk;
+  if (framingFailed) return;
+  buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')]);
   consumeBuffer();
 });
-process.stdin.on('end', () => process.exit(0));
+process.stdin.on('end', () => {
+  if (!framingFailed) process.exit(0);
+});
 process.on('uncaughtException', (error) => console.error(`[agent-bridge] uncaught: ${error?.stack || error}`));
 process.on('unhandledRejection', (error) => console.error(`[agent-bridge] unhandled: ${error?.stack || error}`));
 

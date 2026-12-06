@@ -1,12 +1,14 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import {
   BRIDGE_HOME,
   agentIds,
   bridgePaths,
   loadConfig,
   orderForMode,
+  parseRunTimeout,
   resolveAdapterBin,
 } from './config.mjs';
 import { buildInvocation, executeInvocation, getAgentAdapter } from './adapters.mjs';
@@ -129,16 +131,18 @@ async function git(args, cwd, timeoutMs = 20_000) {
 }
 
 function parsePorcelainPaths(text) {
-  const paths = new Set();
-  for (const line of String(text || '').split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    let value = line.slice(3).trim();
-    if (!value) continue;
-    if (value.includes(' -> ')) value = value.split(' -> ').pop();
-    const unquoted = value.replace(/^"(.*)"$/, '$1');
-    paths.add(unquoted);
+  const changed = new Set();
+  const untracked = [];
+  const entries = text.split('\0');
+  for (let i = 0; i < entries.length - 1; i += 1) {
+    const flags = entries[i].slice(0, 2);
+    const file = entries[i].slice(3);
+    changed.add(file);
+    if (flags === '??') untracked.push(file);
+    // Porcelain -z lists the new path first, then the original path.
+    if (/[RC]/.test(flags)) i += 1;
   }
-  return [...paths];
+  return { changed: [...changed], untracked };
 }
 
 async function scanTree(root) {
@@ -169,11 +173,40 @@ async function scanTree(root) {
   return out;
 }
 
+async function fingerprintUntracked(root, paths) {
+  const files = Object.create(null);
+  let complete = paths.length <= SNAPSHOT_LIMIT;
+  let remainingBytes = 128 * 1024 * 1024;
+  for (const rel of paths.slice(0, SNAPSHOT_LIMIT)) {
+    const file = path.join(root, rel);
+    try {
+      const stat = await fsp.lstat(file);
+      if (stat.isSymbolicLink()) {
+        files[rel] = { fingerprint: `link:${sha256(await fsp.readlink(file))}` };
+      } else if (stat.isFile() && stat.size <= remainingBytes) {
+        const hash = createHash('sha256');
+        for await (const chunk of fs.createReadStream(file)) {
+          remainingBytes -= chunk.length;
+          if (remainingBytes < 0) break;
+          hash.update(chunk);
+        }
+        if (remainingBytes < 0) complete = false;
+        else files[rel] = { fingerprint: `file:${hash.digest('hex')}` };
+      } else {
+        complete = false;
+      }
+    } catch {
+      complete = false;
+    }
+  }
+  return { files, complete };
+}
+
 export async function captureEvidence(cwd) {
   if (!isGitRepo(cwd)) {
     return { git: false, files: await scanTree(cwd), at: nowIso() };
   }
-  const [branch, head, upstreamName, upstreamSha, status, diffStat, diffText] = await Promise.all([
+  const [branch, head, upstreamName, upstreamSha, status, diffStat, diffText, topLevel] = await Promise.all([
     git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd),
     git(['rev-parse', 'HEAD'], cwd),
     git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], cwd),
@@ -181,12 +214,21 @@ export async function captureEvidence(cwd) {
     // -uall expands untracked directories into individual files. Without it git
     // reports one "dir/" entry, so files newly written inside an already
     // untracked directory never show up as changed.
-    git(['status', '--porcelain=v1', '-uall'], cwd),
+    git(['status', '--porcelain=v1', '-z', '-uall'], cwd),
     git(['diff', '--stat'], cwd),
     // Hash the tracked working-tree diff so a second edit of an already-dirty
     // file is still detected, which plain status/mtime comparison would miss.
-    git(['diff', 'HEAD'], cwd),
+    git(['diff', '--binary', 'HEAD'], cwd),
+    git(['rev-parse', '--show-toplevel'], cwd),
   ]);
+  const statusComplete = status.code === 0 && !status.stdoutTruncated
+    && (!status.stdout || status.stdout.endsWith('\0'));
+  const paths = statusComplete ? parsePorcelainPaths(status.stdout) : { changed: [], untracked: [] };
+  const repositoryRoot = topLevel.code === 0 && !topLevel.stdoutTruncated
+    ? topLevel.stdout.replace(/\r?\n$/, '') : null;
+  const untracked = statusComplete && repositoryRoot
+    ? await fingerprintUntracked(repositoryRoot, paths.untracked)
+    : { files: null, complete: false };
   const evidence = {
     git: true,
     at: nowIso(),
@@ -194,15 +236,22 @@ export async function captureEvidence(cwd) {
     head: head.code === 0 ? head.stdout.trim() : null,
     upstream: upstreamName.code === 0 ? upstreamName.stdout.trim() : null,
     upstreamSha: upstreamSha.code === 0 ? upstreamSha.stdout.trim() : null,
-    status: status.code === 0 ? status.stdout : '',
-    changedFiles: status.code === 0 ? parsePorcelainPaths(status.stdout) : [],
+    status: statusComplete ? status.stdout : '',
+    statusComplete,
+    changedFiles: paths.changed,
     diffStat: diffStat.code === 0 ? diffStat.stdout : '',
-    diffHash: diffText.code === 0 ? sha256(diffText.stdout) : null,
+    diffHash: diffText.code === 0 && !diffText.stdoutTruncated ? sha256(diffText.stdout) : null,
+    untracked: untracked.files,
+    untrackedPaths: paths.untracked,
+    incomplete: !untracked.complete || diffText.stdoutTruncated || (head.code === 0 && diffText.code !== 0),
   };
   // An unborn HEAD (repository without commits) makes `git diff HEAD` fail, so
   // there is no content hash to compare. Keep a stat snapshot as a second
   // source of truth so files edited during the run are still detected.
-  if (evidence.diffHash === null) evidence.files = await scanTree(cwd);
+  if (head.code !== 0 && statusComplete) {
+    evidence.files = await scanTree(repositoryRoot ?? cwd);
+    for (const file of paths.untracked) delete evidence.files[file];
+  }
   return evidence;
 }
 
@@ -210,10 +259,11 @@ function diffTrees(beforeFiles, afterFiles) {
   const changed = [];
   for (const [file, meta] of Object.entries(afterFiles)) {
     const old = beforeFiles[file];
-    if (!old || old.size !== meta.size || old.mtimeMs !== meta.mtimeMs) changed.push(file);
+    if (!Object.hasOwn(beforeFiles, file) || old.fingerprint !== meta.fingerprint
+      || old.size !== meta.size || old.mtimeMs !== meta.mtimeMs) changed.push(file);
   }
   for (const file of Object.keys(beforeFiles)) {
-    if (!afterFiles[file]) changed.push(file);
+    if (!Object.hasOwn(afterFiles, file)) changed.push(file);
   }
   return changed;
 }
@@ -222,25 +272,39 @@ export function compareEvidence(before, after) {
   if (!before || !after) return { changedFiles: [], changedDuringRun: [], pushDetected: false };
   const pushDetected = !!(before.git && after.git && before.upstreamSha && after.upstreamSha && before.upstreamSha !== after.upstreamSha);
   if (before.git && after.git) {
-    const beforeFiles = before.changedFiles || [];
+    const beforeFiles = new Set(before.changedFiles || []);
     const afterFiles = after.changedFiles || [];
-    const changedDuringRun = afterFiles.filter((file) => !beforeFiles.includes(file));
-    let contentChanged = before.diffHash !== after.diffHash;
+    const changedDuringRun = new Set(before.statusComplete === false ? [] : afterFiles.filter((file) => !beforeFiles.has(file)));
+    let contentChanged = before.diffHash !== null && after.diffHash !== null && before.diffHash !== after.diffHash;
+    // Untracked files are invisible to `git diff HEAD`: an edit to a file that
+    // was already untracked keeps both the path list and the diff hash stable.
+    if (before.untracked && after.untracked) {
+      const beforePaths = new Set(before.untrackedPaths ?? Object.keys(before.untracked));
+      const afterPaths = new Set(after.untrackedPaths ?? Object.keys(after.untracked));
+      const fromUntracked = diffTrees(before.untracked, after.untracked).filter((file) =>
+        (Object.hasOwn(before.untracked, file) && Object.hasOwn(after.untracked, file))
+        || !beforePaths.has(file) || !afterPaths.has(file));
+      for (const file of fromUntracked) {
+        changedDuringRun.add(file);
+      }
+      if (fromUntracked.length > 0) contentChanged = true;
+    }
     // No content hash (e.g. unborn HEAD): fall back to the stat snapshots so
     // edits to already-untracked files are not silently ignored.
     if (before.diffHash == null && after.diffHash == null && before.files && after.files) {
       const fromTree = diffTrees(before.files, after.files);
       for (const file of fromTree) {
-        if (!changedDuringRun.includes(file)) changedDuringRun.push(file);
+        changedDuringRun.add(file);
       }
-      contentChanged = fromTree.length > 0;
+      contentChanged ||= fromTree.length > 0;
     }
     return {
       // Files still dirty at the end, for review context.
       changedFiles: [...new Set([...afterFiles, ...changedDuringRun])],
       // Files that were clean (or absent) before the attempt.
-      changedDuringRun,
+      changedDuringRun: [...changedDuringRun],
       contentChanged,
+      ...(before.incomplete || after.incomplete ? { incomplete: true } : {}),
       branchChanged: before.branch !== after.branch,
       pushDetected,
       upstreamBefore: before.upstreamSha,
@@ -333,13 +397,17 @@ async function markStaleRuns() {
   }
 }
 
-function normalizeRequest(request, config) {
-  const mode = request.mode === 'read' ? 'read' : 'write';
+export function parseRunMode(mode = 'write') {
+  if (mode !== 'read' && mode !== 'write') throw new Error('mode must be "read" or "write".');
+  return mode;
+}
+
+function normalizeRequest(request, config, mode, explicitTimeout) {
   const cwd = path.resolve(request.cwd || process.cwd());
   const rawRoots = request.read_roots ?? request.readRoots;
   let order = orderForMode(config, mode, request.order);
   if (request.adapter) order = [String(request.adapter).toLowerCase()];
-  const timeoutSec = Number(request.timeoutSec) > 0 ? Number(request.timeoutSec) : Number(config.policy.timeoutSec) || 900;
+  const timeoutSec = explicitTimeout ?? Number(config.policy.timeoutSec);
   const maxAttempts = Number(request.maxAttempts) > 0 ? Number(request.maxAttempts) : Number(config.policy.maxAttempts) || 4;
   return {
     id: request.id || newId('run'),
@@ -362,8 +430,37 @@ function normalizeRequest(request, config) {
 }
 
 export async function runTask(input, { onUpdate } = {}) {
+  let mode, explicitTimeout;
+  try {
+    mode = parseRunMode(input?.mode);
+    explicitTimeout = parseRunTimeout(input?.timeoutSec);
+  } catch (error) {
+    const id = input?.id ?? newId('run');
+    const at = nowIso();
+    const failed = {
+      id,
+      request: { id, cwd: typeof input?.cwd === 'string' ? input.cwd : undefined },
+      status: 'failed',
+      createdAt: at,
+      updatedAt: at,
+      finishedAt: at,
+      attempts: [],
+      skipped: [],
+      error: { kind: 'input', message: error.message },
+    };
+    if (isValidRunId(id)) {
+      const { runDir, runFile } = bridgePaths(id);
+      await ensureDir(runDir);
+      try {
+        await fsp.writeFile(runFile, JSON.stringify(failed, null, 2), { encoding: 'utf8', flag: 'wx' });
+      } catch (writeError) {
+        if (writeError.code !== 'EEXIST') throw writeError;
+      }
+    }
+    return failed;
+  }
   const config = loadConfig();
-  const request = normalizeRequest(input, config);
+  const request = normalizeRequest(input ?? {}, config, mode, explicitTimeout);
   if (!isValidRunId(request.id)) {
     return {
       id: String(request.id || ''), request, status: 'failed', finishedAt: nowIso(),
@@ -534,15 +631,20 @@ export async function runTask(input, { onUpdate } = {}) {
     for (const id of request.order) {
       if (control.check()) return await finishStopped();
       const cfg = config.adapters?.[id];
-      if (request.mode === 'read' && cfg?.capabilities?.read === false) {
+      const adapter = getAgentAdapter(id, config);
+      const caps = cfg?.capabilities ?? adapter?.capabilities ?? { read: true, write: true };
+      if (request.mode === 'read' && caps.read === false) {
         run.skipped.push({ adapter: id, reason: 'read mode: this agent does not support read tasks' });
+        continue;
+      }
+      if (request.mode === 'write' && caps.write === false) {
+        run.skipped.push({ adapter: id, reason: 'write mode: this agent does not support write tasks' });
         continue;
       }
       if (!cfg || cfg.enabled === false) {
         run.skipped.push({ adapter: id, reason: 'disabled in config' });
         continue;
       }
-      const adapter = getAgentAdapter(id, config);
       if (!adapter) {
         run.skipped.push({ adapter: id, reason: 'unknown agent' });
         continue;
@@ -621,6 +723,10 @@ export async function runTask(input, { onUpdate } = {}) {
       const modelList = request.model
         ? [request.model]
         : (adapterConfig.models?.[request.mode] || adapterConfig.models?.write || [adapter.smokeModel]).filter(Boolean);
+      // Precedence: explicit request > this adapter's configured budget > global policy.
+      // `request.timeoutSec` already folds in the policy default, so read the raw
+      // input to tell an explicit value apart from that default.
+      const attemptTimeoutSec = explicitTimeout ?? parseRunTimeout(adapterConfig.timeoutSec) ?? request.timeoutSec;
 
       for (const model of modelList) {
         if (attemptIndex >= request.maxAttempts) { stopAll = true; break; }
@@ -646,6 +752,7 @@ export async function runTask(input, { onUpdate } = {}) {
           index: attemptIndex + 1,
           adapter: id,
           model,
+          timeoutSec: attemptTimeoutSec,
           status: 'running',
           startedAt: nowIso(),
           finishedAt: null,
@@ -693,7 +800,7 @@ export async function runTask(input, { onUpdate } = {}) {
             fs.writeFileSync(recoveryFile, JSON.stringify({ runId: run.id, at: nowIso() }), { flag: 'wx' });
             ownsRecoveryFile = true;
           }
-          control.phase('execution', request.timeoutSec * 1000);
+          control.phase('execution', attemptTimeoutSec * 1000);
           processMayBeRunning = true;
           const { proc, result: invocationResult } = await executeInvocation(invocation, {
             cwd: request.cwd,
@@ -702,7 +809,7 @@ export async function runTask(input, { onUpdate } = {}) {
             model,
             mode: request.mode,
             usageFile,
-            timeoutMs: request.timeoutSec * 1000,
+            timeoutMs: attemptTimeoutSec * 1000,
             maxOutputBytes: config.policy.maxOutputBytes || 8 * 1024 * 1024,
             readRoots,
             signal: control.signal,
@@ -816,7 +923,7 @@ export async function runTask(input, { onUpdate } = {}) {
           kind: result.error.kind,
           message: clip(
             result.timedOut
-              ? `Timed out after ${request.timeoutSec}s.\n${result.error.message}`
+              ? `Timed out after ${attemptTimeoutSec}s.\n${result.error.message}`
               : result.error.message,
             5000,
           ),
@@ -1078,6 +1185,7 @@ export function formatRun(run) {
     }
     const changedDuringRun = attempt.evidence?.changedDuringRun || [];
     const stillDirty = attempt.evidence?.changedFiles || [];
+    if (attempt.evidence?.incomplete) lines.push('   workspace evidence is incomplete');
     if (changedDuringRun.length) {
       lines.push(`   changed during run: ${changedDuringRun.join(', ')}`);
     } else if (stillDirty.length) {

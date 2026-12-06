@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
-import { expandHome, readJsonSync, tryAcquireFileLock, which } from './util.mjs';
+import { expandHome, tryAcquireFileLock, which } from './util.mjs';
 import { REGISTRY_PATH, loadRegistry, registryRevision } from './registry.mjs';
 
 export const CODEX_HOME = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
@@ -35,7 +35,7 @@ export function isKnownAgent(id, config = DEFAULT_CONFIG) {
 const DEFAULT_ORDER = [...ADAPTER_IDS];
 
 export const DEFAULT_CONFIG = {
-  version: 1,
+  version: 2,
   preferences: { lowQuotaStages: false },
   order: DEFAULT_ORDER,
   routing: {
@@ -83,12 +83,10 @@ export const DEFAULT_CONFIG = {
         read: ['opencodego/glm-5.3#high'],
         smoke: ['opencodego/glm-5.3#high'],
       },
-      timeoutSec: 900,
     },
     qoder: {
       enabled: true,
       models: { write: ['Auto'], read: ['Fast'], smoke: ['Fast'] },
-      timeoutSec: 900,
     },
     codebuddy: {
       enabled: true,
@@ -97,18 +95,15 @@ export const DEFAULT_CONFIG = {
         read: ['glm-5.3-flash'],
         smoke: ['glm-5.3-flash'],
       },
-      timeoutSec: 900,
     },
     copilot: {
       enabled: true,
       models: { write: ['auto'], read: ['auto'], smoke: ['auto'] },
-      timeoutSec: 900,
       maxAiCredits: 30,
     },
     trae: {
       enabled: true,
       models: { write: ['glm-5.3-flash'], read: ['glm-5.3-flash'], smoke: ['glm-5.3-flash'] },
-      timeoutSec: 900,
     },
   },
 };
@@ -137,7 +132,7 @@ function effectiveConfig(user) {
   const registry = loadRegistry();
   const registryLayer = registry.enabled ? { adapters: registry.agents } : {};
   const config = deepMerge(DEFAULT_CONFIG, registryLayer);
-  const merged = deepMerge(config, user || {});
+  const merged = deepMerge(config, migrateConfig(user) || {});
   delete merged.quota;
   const allowedAgents = new Set(registry.enabled ? [...ADAPTER_IDS, ...Object.keys(registry.agents)] : ADAPTER_IDS);
   for (const id of Object.keys(merged.adapters || {})) {
@@ -158,21 +153,65 @@ function effectiveConfig(user) {
   return merged;
 }
 
+function migrateConfig(raw) {
+  if (!raw || raw.version === 2) return raw;
+  const adapters = { ...raw.adapters };
+  // Version 1 installations wrote 900 for every built-in even when the user
+  // only set a global budget. Treat those persisted defaults as inheritance.
+  for (const id of ADAPTER_IDS) {
+    if (adapters[id]?.timeoutSec === 900) {
+      const { timeoutSec, ...settings } = adapters[id];
+      adapters[id] = settings;
+    }
+  }
+  return { ...raw, version: 2, ...(raw.adapters ? { adapters } : {}) };
+}
+
+export function parseRunTimeout(value, name = 'timeoutSec') {
+  if (value === undefined) return undefined;
+  const seconds = typeof value === 'string' && value.trim() ? Number(value) : value;
+  if (!Number.isFinite(seconds) || seconds < 1 || seconds > 86_400) {
+    throw new Error(`${name} must be between 1 and 86400 seconds.`);
+  }
+  return seconds;
+}
+
+function invalidConfig(detail, cause) {
+  return Object.assign(new Error(`Invalid configuration at ${CONFIG_PATH}: ${detail}`, { cause }), {
+    code: 'CONFIG_INVALID',
+  });
+}
+
 function readStoredConfig() {
   let text;
   try {
     text = fs.readFileSync(CONFIG_PATH, 'utf8');
   } catch (error) {
     if (error.code === 'ENOENT') return null;
-    throw error;
+    throw invalidConfig(`Cannot read the file (${error.code || 'read error'}).`, error);
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw invalidConfig('Fix the JSON or move the file aside.', error);
+  }
+  if (!isPlainObject(raw)) throw invalidConfig('Expected a JSON object.');
+  for (const section of ['policy', 'adapters', 'probe', 'routing', 'preferences']) {
+    if (raw[section] !== undefined && !isPlainObject(raw[section])) {
+      throw invalidConfig(`${section} must be an object.`);
+    }
   }
   try {
-    const raw = JSON.parse(text);
-    if (isPlainObject(raw)) return raw;
-  } catch {
-    // The caller needs to distinguish a malformed file from an absent file.
+    parseRunTimeout(raw.policy?.timeoutSec, 'policy.timeoutSec');
+    for (const [id, adapter] of Object.entries(raw.adapters || {})) {
+      if (!isPlainObject(adapter)) throw new Error(`adapters.${id} must be an object.`);
+      parseRunTimeout(adapter.timeoutSec, `adapters.${id}.timeoutSec`);
+    }
+  } catch (error) {
+    throw invalidConfig(error.message, error);
   }
-  throw new Error('Cannot read existing configuration.');
+  return raw;
 }
 
 function writeConfig(raw) {
@@ -201,8 +240,15 @@ function initializeConfig() {
 }
 
 export function loadConfig({ createIfMissing = true } = {}) {
-  const user = readJsonSync(CONFIG_PATH, null);
-  if (!user && createIfMissing && !fs.existsSync(CONFIG_PATH)) initializeConfig();
+  // readStoredConfig tells "no file yet" apart from "file exists but is broken".
+  // Falling back to defaults on a malformed file silently discarded the user's
+  // adapter order and model preferences.
+  let user = readStoredConfig();
+  if (user === null) {
+    if (!createIfMissing) return effectiveConfig(null);
+    initializeConfig();
+    user = readStoredConfig();
+  }
   return effectiveConfig(user);
 }
 
@@ -224,7 +270,7 @@ function updateConfig(change, expectedRevision) {
     if (expectedRevision !== undefined && revisionOf(current) !== expectedRevision) {
       throw Object.assign(new Error('Settings changed in another session. Reload before saving.'), { code: 'conflict' });
     }
-    const raw = current || {};
+    const raw = migrateConfig(current) || { version: 2 };
     const result = change(raw, effectiveConfig(current));
     writeConfig(raw);
     return { result, config: effectiveConfig(raw), revision: revisionOf(raw) };

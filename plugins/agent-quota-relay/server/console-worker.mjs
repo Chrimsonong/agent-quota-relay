@@ -121,6 +121,7 @@ process.once('message', async ({ action, input }) => {
     let code = 'operation-failed';
     if (['conflict', 'invalid-settings', 'invalid-reward', 'invalid-reminder',
       'reminder-unavailable', 'reminder-failed', 'open-failed', 'busy', 'probe-busy'].includes(error.code)) code = error.code;
+    else if (error.code === 'CONFIG_INVALID') code = 'config-invalid';
     else if (/^(agent bridge config|agent bridge rewards) busy/.test(error.message)) code = 'busy';
     response = { error: code };
   }

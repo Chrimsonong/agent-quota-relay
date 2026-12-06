@@ -32,6 +32,7 @@ const errors = {
   busy: [409, '当前正在更新配置或已有派活在运行，请稍后再试。'],
   'probe-busy': [409, '当前主控已有委派或试跑在运行。可查看现有状态和运行详情。'],
   'operation-failed': [500, '本机桥接器未能完成操作，请检查对应主控的配置。'],
+  'config-invalid': [500, '无法加载当前主控的 config.json，请修复配置格式后重试。'],
   'invalid-reward': [400, '不支持的官方领取平台。'],
   'invalid-reminder': [400, '提醒时间或平台设置无效。'],
   'reminder-unavailable': [500, '当前系统不支持 Windows 提醒，或缺少 PowerShell。'],

@@ -92,7 +92,10 @@ test('outside paths, sibling prefixes, wildcards and expanded paths are rejected
     const driveRelative = decide(root, { toolCallId: 'x', kind: 'read', rawInput: { path: 'C:secret.txt' } });
     assert.equal(driveRelative.audit.reason, 'ambiguous-drive-path');
     const foreign = decide(root, { toolCallId: 'x', kind: 'read', rawInput: { path: 'Z:\\secret.txt' } });
-    assert.equal(foreign.audit.reason, 'foreign-drive');
+    // A read on another drive is no longer refused by the drive check alone; it
+    // must still be rejected because no read root grants it.
+    assert.equal(foreign.audit.decision, 'rejected');
+    assert.notEqual(foreign.audit.reason, 'workspace-read');
   }
 });
 
