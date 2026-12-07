@@ -329,6 +329,7 @@ export function runProcess({
   timeoutMs = 900_000,
   maxOutputBytes = 8 * 1024 * 1024,
   windowsHide = true,
+  windowsVerbatimArguments = false,
   signal,
   onActivity,
   onStdout,
@@ -341,6 +342,7 @@ export function runProcess({
         cwd,
         env: cleanChildEnv(env),
         shell: false,
+        windowsVerbatimArguments,
         windowsHide,
         detached: !!signal && process.platform !== 'win32',
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -547,7 +549,9 @@ export async function runCommandCapture(command, { cwd, timeoutMs = 300_000, env
   if (process.platform === 'win32') {
     return runProcess({
       command: process.env.ComSpec || 'cmd.exe',
-      args: ['/d', '/s', '/c', command],
+      // cmd.exe strips the outer pair after /s /c. Do not let Node escape inner quotes.
+      args: ['/d', '/s', '/c', '"' + command + '"'],
+      windowsVerbatimArguments: true,
       cwd,
       env,
       timeoutMs,

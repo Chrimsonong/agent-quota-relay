@@ -1,6 +1,6 @@
 {
   "name": "agent-quota-relay-desktop",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "private": true,
   "type": "module",
   "description": "Tray client for Agent Quota Relay. Reuses the local console service and API.",

@@ -10,7 +10,7 @@ It is not a model service, does not display account balances, and does not auto 
 
 > This README is written for **complete beginners on Windows** who have never used MCP or ACP. You only need to unzip a folder and run commands in PowerShell. If a term is unfamiliar, start with "Terms in plain English".
 
-## Current source version (0.5.2)
+## Current source version (0.5.3)
 
 Download the [latest stable release](https://github.com/Chrimsonong/agent-quota-relay/releases/latest) or see the [changelog](CHANGELOG.md).
 
@@ -261,7 +261,7 @@ cd desktop
 npm run dist
 ```
 
-The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.2.exe`. It installs per user and needs no administrator rights.
+The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.3.exe`. It installs per user and needs no administrator rights.
 
 ### Use it
 
