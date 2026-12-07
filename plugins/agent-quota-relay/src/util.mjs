@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -460,12 +460,15 @@ function waitForProcessClose(child, timeoutMs) {
 /** The caller must put a controlled child in its own process group on POSIX. */
 export async function stopProcessTree(pid) {
   if (process.platform === 'win32') {
-    const result = await runProcess({
-      command: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
-      args: ['/pid', String(pid), '/T', '/F'],
-      timeoutMs: 5000,
+    const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    // Bound the helper itself; runProcess would launch another tree kill
+    // when the helper times out. Any helper failure remains unconfirmed.
+    return new Promise((resolve) => {
+      execFile(taskkill, ['/pid', String(pid), '/T', '/F'], {
+        timeout: 15_000,
+        windowsHide: true,
+      }, (error) => resolve(!error));
     });
-    return result.code === 0 && !result.timedOut;
   }
   try { process.kill(-pid, 'SIGTERM'); } catch (error) { return error?.code === 'ESRCH'; }
   for (let attempt = 0; attempt < 20; attempt += 1) {
