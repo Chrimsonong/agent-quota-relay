@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3
+
+- Bound the Windows process-tree cleanup helper directly and await it for ACP shutdown even without a cancellation signal. Unconfirmed cleanup still preserves the workspace recovery guard.
+- Preserve quoted paths in Windows verification commands.
+
 ## 0.5.2
 
 - Fixed false successes when an execution agent was denied access to required files. Permission denials now carry tool, path and reason; any denial fails a read run, and a denial inside the workspace or a declared read root fails a write run. Runs that previously reported success despite missing evidence now fail with `permission_denied`.
