@@ -10,7 +10,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 
 > 这份 README 按**完全没接触过 MCP/ACP 的 Windows 用户**来写。你只需要会解压文件、在 PowerShell 里运行命令。遇到不懂的名词，先看下面的「先把名词说清楚」。
 
-## 当前源码版本（0.5.2）
+## 当前源码版本（0.5.3）
 
 下载 [最新正式版](https://github.com/Chrimsonong/agent-quota-relay/releases/latest)，或查看 [变更日志](CHANGELOG.md)。
 
@@ -263,7 +263,7 @@ cd desktop
 npm run dist
 ```
 
-产物是 `desktop\release\AgentQuotaRelay-Setup-0.5.2.exe`。按当前用户安装，不需要管理员权限。
+产物是 `desktop\release\AgentQuotaRelay-Setup-0.5.3.exe`。按当前用户安装，不需要管理员权限。
 
 ### 使用
 

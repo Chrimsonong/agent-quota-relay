@@ -420,7 +420,7 @@ export async function runAcp({
   if (signal?.aborted) cancel();
 
   async function forceStop() {
-    if (signal) {
+    if (signal || (process.platform === 'win32' && child.pid)) {
       const treeStopped = await stopProcessTree(child.pid).catch(() => false);
       stopConfirmed = (await waitForClose(SHUTDOWN_GRACE_MS)) && treeStopped;
       if (!closed) {
@@ -440,7 +440,7 @@ export async function runAcp({
     const initialized = await request('initialize', {
       protocolVersion: 1,
       clientCapabilities: {},
-      clientInfo: { name: 'agent-quota-relay', version: '0.5.2', title: 'Agent Quota Relay' },
+      clientInfo: { name: 'agent-quota-relay', version: '0.5.3', title: 'Agent Quota Relay' },
     });
     if (initialized?.protocolVersion !== 1) throw new Error(`Unsupported ACP protocol version: ${initialized?.protocolVersion ?? 'missing'}`);
     meta.protocolVersion = initialized.protocolVersion;
