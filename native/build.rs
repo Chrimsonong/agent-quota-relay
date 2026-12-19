@@ -5,9 +5,21 @@ fn main() {
     println!("cargo:rerun-if-changed={}", renderer.display());
     println!("cargo:rerun-if-changed=src/bridge.js");
     fs::create_dir_all(ui.join("styles")).unwrap();
-    for file in ["app.mjs", "styles/app.css", "styles/tokens.css"] {
+    for file in ["styles/app.css", "styles/tokens.css"] {
         fs::copy(renderer.join(file), ui.join(file)).unwrap();
     }
+    let renderer_app = fs::read_to_string(renderer.join("app.mjs"))
+        .unwrap()
+        .replace(
+            "  if (run.hasCandidateReport) what.append(el('small', '', ' · 有报告'));",
+            "  if (run.hasCandidateReport) what.append(el('small', '', ' · 有报告'));\n  if (run.autoFallbackUsed) what.append(el('small', '', ` · 自动接力 ${run.autoFallbackUsed} 次`));",
+        )
+        .replace(
+            "  const controls = [summary, meta];",
+            "  const controls = [summary, meta];\n  if (detail?.autoFallbackUsed) controls.push(el('p', 'dialog-hint', `自动接力 ${detail.autoFallbackUsed} 次`));",
+        );
+    assert_eq!(renderer_app.matches("自动接力").count(), 2);
+    fs::write(ui.join("app.mjs"), renderer_app).unwrap();
     fs::copy("src/bridge.js", ui.join("bridge.js")).unwrap();
     let html = fs::read_to_string(renderer.join("index.html"))
         .unwrap()
@@ -37,10 +49,14 @@ fn main() {
         &source[source.find("const state =").unwrap()..source.find("async function api(").unwrap()],
     );
     script.push_str(include_str!("src/console.js"));
-    script.push_str(
-        &source[source.find("function hostRoute(").unwrap()..]
-            .replace("if (!token)", "if (!window.__TAURI__)"),
-    );
+    let console_tail = source[source.find("function hostRoute(").unwrap()..]
+        .replace("if (!token)", "if (!window.__TAURI__)")
+        .replace(
+            "      if (detail.errorKind) lines.push(ERRORS[detail.errorKind] || '未知原因');",
+            "      if (detail.errorKind) lines.push(ERRORS[detail.errorKind] || '未知原因');\n      if (detail.autoFallbackUsed) lines.push(`自动接力 ${detail.autoFallbackUsed} 次`);",
+        );
+    assert!(console_tail.contains("自动接力"));
+    script.push_str(&console_tail);
     fs::write(ui.join("assets/app.mjs"), script).unwrap();
     tauri_build::build()
 }

@@ -174,6 +174,7 @@ pub fn summarize(run: &Value, id: &str, include_candidate_report: bool) -> Value
         "canCancel":active && run["controlVersion"]==1 && run["stop"].is_null(),
         "stopState":allowed(&run["stop"]["state"],&["requested","confirmed","unconfirmed"],Value::Null),
         "progress":progress,"changedDuringRunCount":run["evidence"]["summary"]["changedDuringRun"].as_array().map(Vec::len),
+        "autoFallbackUsed":run["autoFallback"]["used"].as_u64().map_or(Value::Null, |used| json!(used)),
         "attempts":attempts
     })
 }

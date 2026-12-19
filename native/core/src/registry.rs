@@ -340,6 +340,19 @@ pub fn validate_agent(input: &Value) -> Result<Value, String> {
     {
         return Err("capabilities.read and capabilities.write must be booleans.".into());
     }
+    let read_isolation = match capabilities.get("readIsolation") {
+        Some(value) => value
+            .as_str()
+            .filter(|value| crate::auto_fallback::READ_ISOLATION_LEVELS.contains(value))
+            .ok_or(
+                "capabilities.read/write must be booleans and readIsolation must be none, prompt, permission or sandbox.",
+            )?
+            .to_owned(),
+        None if transport == "acp" && required_permissions == "workspace-v1" => {
+            "permission".to_owned()
+        }
+        None => "none".to_owned(),
+    };
     let default_label = json!(id);
     let label = if truthy(&input["label"]) {
         &input["label"]
@@ -353,7 +366,7 @@ pub fn validate_agent(input: &Value) -> Result<Value, String> {
         "command": string_array(&input["command"], "command", 24, 1024, true)?,
         "enabled": input["enabled"] != false,
         "models": clean_models(&input["models"])?,
-        "capabilities": {"read": capabilities["read"], "write": capabilities["write"]},
+        "capabilities": {"read": capabilities["read"], "write": capabilities["write"], "readIsolation": read_isolation},
         "permissions": required_permissions,
         "source": "registry"
     });
@@ -569,6 +582,14 @@ mod tests {
         assert_eq!(registry["agents"]["my-cli"]["stdin"], "prompt");
         assert_eq!(registry["agents"]["my-cli"]["permissions"], "agent-managed");
         assert_eq!(
+            registry["agents"]["my-acp"]["capabilities"]["readIsolation"],
+            "permission"
+        );
+        assert_eq!(
+            registry["agents"]["my-cli"]["capabilities"]["readIsolation"],
+            "none"
+        );
+        assert_eq!(
             registry["agents"]["my-cli"]["cli"]["output"]["profile"],
             "bridge-result-v1"
         );
@@ -601,6 +622,11 @@ mod tests {
                 "credentials",
             ),
             ("capabilities", json!({"read": true}), "capabilities"),
+            (
+                "capabilities",
+                json!({"read": true, "write": true, "readIsolation": "trust-me"}),
+                "readIsolation",
+            ),
             ("models", json!({"smoke": []}), "models.smoke"),
             ("acp", json!({"protocolVersion": 2}), "protocolVersion"),
             ("acp", json!({"modeOptionId": "mode"}), "provided together"),

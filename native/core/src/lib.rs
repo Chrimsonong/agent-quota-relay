@@ -1,5 +1,6 @@
 mod acp;
 mod adapters;
+mod auto_fallback;
 pub mod config;
 pub mod control;
 pub mod http_console;
@@ -76,9 +77,26 @@ impl Relay {
             } else {
                 self.run(&id)?
             };
+            let auto = &r["autoFallback"];
+            let auto_summary = if auto.is_object() {
+                json!({
+                    "enabled": auto["enabled"] == true,
+                    "max": auto["max"],
+                    "used": auto["used"].as_u64().unwrap_or(0),
+                    "events": auto["events"].as_array().map(|events| events.iter().map(|event| json!({
+                        "at": event["at"],
+                        "from": event["from"],
+                        "to": event["to"],
+                        "reason": event["reason"],
+                    })).collect::<Vec<_>>()).unwrap_or_default(),
+                })
+            } else {
+                Value::Null
+            };
             return Ok(
                 json!({"run_id":id,"status":r["status"],"mode":r["request"]["mode"],"cwd":r["request"]["cwd"],
                 "attempts":r["attempts"],"progress":r["progress"],"error":r["error"],"stop":r["stop"],
+                "auto_fallback":auto_summary,
                 "changed_files":r["evidence"]["summary"]["changedFiles"],"report":r["result"]["text"],"full":r}),
             );
         }

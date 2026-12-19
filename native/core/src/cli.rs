@@ -27,7 +27,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
             .map_or((&arg[2..], None), |(key, v)| (key, Some(v)));
         let p = &mut result.params;
         match key {
-            "json" | "live" | "refresh" | "force" | "no-open" | "help" => {
+            "json" | "live" | "refresh" | "force" | "no-open" | "help" | "auto-fallback"
+            | "no-auto-fallback" => {
                 if inline.is_some() {
                     return Err(format!("Unexpected value: {key}"));
                 }
@@ -41,7 +42,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
                     .ok_or_else(|| format!("Missing --{key} value"))?
                     .into();
             }
-            "timeout" | "wait" | "max-attempts" => {
+            "timeout" | "wait" | "max-attempts" | "max-auto-fallbacks" => {
                 let number = inline
                     .map(str::to_owned)
                     .or_else(|| args.next())
@@ -51,6 +52,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Arguments, String> {
                 p[match key {
                     "timeout" => "timeout_sec",
                     "wait" => "wait_seconds",
+                    "max-auto-fallbacks" => "max_auto_fallbacks",
                     _ => "max_attempts",
                 }] = number.into();
             }
@@ -97,10 +99,17 @@ fn run_args(mut args: Arguments) -> Result<Value, String> {
         ("timeoutSec", "timeout_sec"),
         ("maxAttempts", "max_attempts"),
         ("readRoots", "read_roots"),
+        ("autoFallback", "auto_fallback"),
+        ("maxAutoFallbacks", "max_auto_fallbacks"),
     ] {
         if let Some(value) = object.remove(old) {
             object.entry(new).or_insert(value);
         }
+    }
+    if args.params["no-auto-fallback"] == true {
+        object.insert("auto_fallback".into(), json!(false));
+    } else if args.params["auto-fallback"] == true {
+        object.insert("auto_fallback".into(), json!(true));
     }
     if args.params["task"].is_null() {
         if let Some(file) = args.params["task-file"].as_str() {
@@ -118,6 +127,8 @@ fn run_args(mut args: Arguments) -> Result<Value, String> {
         "order",
         "timeout_sec",
         "max_attempts",
+        "auto_fallback",
+        "max_auto_fallbacks",
         "force",
         "wait_seconds",
         "id",
