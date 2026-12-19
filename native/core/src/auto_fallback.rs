@@ -46,6 +46,7 @@ pub struct FallbackInput<'a> {
     pub adapter: &'a Value,
     pub error_kind: &'a str,
     pub process_stopped: bool,
+    pub output_complete: bool,
     pub evidence_clean: bool,
     pub no_access_block: bool,
     pub used: u64,
@@ -66,6 +67,7 @@ pub fn evaluate(input: &FallbackInput<'_>) -> Value {
             .as_str()
             .is_some_and(|level| ENFORCED_READ_ISOLATION.contains(&level)),
         "processStopped": input.process_stopped,
+        "outputComplete": input.output_complete,
         "evidenceClean": input.evidence_clean,
         "noAccessBlock": input.no_access_block,
         "budget": input.used < max,
@@ -87,6 +89,10 @@ pub fn evaluate(input: &FallbackInput<'_>) -> Value {
         (
             "processStopped",
             "process tree exit was not confirmed; inspect the workspace before retrying",
+        ),
+        (
+            "outputComplete",
+            "output evidence was truncated; complete permission evidence is unavailable",
         ),
         (
             "evidenceClean",
@@ -156,6 +162,7 @@ mod tests {
             adapter,
             error_kind: "task",
             process_stopped: true,
+            output_complete: true,
             evidence_clean: true,
             no_access_block: true,
             used: 0,
@@ -247,6 +254,9 @@ mod tests {
         let mut value = input(&request, &adapter, &remaining);
         value.process_stopped = false;
         assert_eq!(evaluate(&value)["gates"]["processStopped"], false);
+        let mut value = input(&request, &adapter, &remaining);
+        value.output_complete = false;
+        assert_eq!(evaluate(&value)["gates"]["outputComplete"], false);
         let mut value = input(&request, &adapter, &remaining);
         value.evidence_clean = false;
         assert_eq!(evaluate(&value)["gates"]["evidenceClean"], false);

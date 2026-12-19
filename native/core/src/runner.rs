@@ -696,6 +696,7 @@ impl Relay {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
+        let mut pending_fallback: Option<Value> = None;
         'candidates: for item in status["adapters"].as_array().unwrap() {
             let id = item["id"].as_str().unwrap();
             if !request["order"].as_array().unwrap().contains(&item["id"]) {
@@ -773,6 +774,22 @@ impl Relay {
                         break;
                     }
                 };
+                if let Some(pending) = pending_fallback.take() {
+                    let used = run["autoFallback"]["used"].as_u64().unwrap_or(0);
+                    run["autoFallback"]["used"] = json!(used + 1);
+                    run["autoFallback"]["events"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({
+                            "at": now(),
+                            "from": pending["from"],
+                            "to": {"adapter": id},
+                            "reason": pending["reason"],
+                            "gates": pending["gates"],
+                        }));
+                    run["updatedAt"] = json!(now());
+                    save(dir, run)?;
+                }
                 count += 1;
                 let timeout = config::attempt_timeout(&cfg, id, request.get("timeoutSec"))?;
                 let (before, partial) = evidence(cwd);
@@ -808,6 +825,7 @@ impl Relay {
                 } else {
                     adapters::parse_with_usage(id, &out.stdout, &out.stderr, out.code, &usage)
                 };
+                let denial_error = denial_verdict(&request, &result, cwd);
                 if out.timed_out || out.cancelled {
                     if out.cancelled {
                         run["cancellationObserved"] = true.into();
@@ -822,9 +840,9 @@ impl Relay {
                     result = json!({"ok":false,"error":{"kind":"task","message":"Agent output exceeded the configured limit"}});
                 }
                 if result["ok"] == true {
-                    if let Some(error) = denial_verdict(&request, &result, cwd) {
+                    if let Some(error) = denial_error.as_ref() {
                         result["ok"] = json!(false);
-                        result["error"] = error;
+                        result["error"] = error.clone();
                     }
                 }
                 let mut checks = vec![];
@@ -894,14 +912,16 @@ impl Relay {
                             adapter: a,
                             error_kind,
                             process_stopped: !out.cancelled && !dir.join("stop-requested").is_dir(),
+                            output_complete: !out.truncated,
                             evidence_clean: changed.is_empty()
                                 && !partial
                                 && !push_detected
                                 && !stage_changed,
-                            no_access_block: !matches!(
-                                error_kind,
-                                "permission_denied" | "permission" | "needs_access"
-                            ),
+                            no_access_block: denial_error.is_none()
+                                && !matches!(
+                                    error_kind,
+                                    "permission_denied" | "permission" | "needs_access"
+                                ),
                             used,
                             remaining_candidates: &remaining_candidates,
                         },
@@ -921,18 +941,11 @@ impl Relay {
                 run["error"] = result["error"].clone();
                 if fallback_allowed {
                     let decision = fallback_decision.as_ref().unwrap();
-                    let used = run["autoFallback"]["used"].as_u64().unwrap_or(0);
-                    run["autoFallback"]["used"] = json!(used + 1);
-                    run["autoFallback"]["events"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({
-                            "at": now(),
-                            "from": {"attempt":count,"adapter":id,"model":model,"kind":error_kind},
-                            "to": {"adapter": decision["nextCandidate"]},
-                            "reason": decision["reason"],
-                            "gates": decision["gates"],
-                        }));
+                    pending_fallback = Some(json!({
+                        "from": {"attempt":count,"adapter":id,"model":model,"kind":error_kind},
+                        "reason": decision["reason"],
+                        "gates": decision["gates"],
+                    }));
                 }
                 save(dir, run)?;
                 if mode == "write" {

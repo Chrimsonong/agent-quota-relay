@@ -11,7 +11,7 @@ const registry = join(root, 'registry.json');
 mkdirSync(home);
 const pre = "if(process.argv.includes('--version')){console.log('1.2.3');process.exit(0)}\n";
 const env = { ...process.env, AGENT_BRIDGE_HOME: home, AGENT_BRIDGE_HOST: 'codex', AGENT_BRIDGE_REGISTRY: registry };
-const baseConfig = { version: 2, adapters: Object.fromEntries(['opencode', 'qoder', 'codebuddy', 'copilot', 'trae'].map(id => [id, { enabled: false }])) };
+const baseConfig = { version: 2, policy: { maxOutputBytes: 1024 }, adapters: Object.fromEntries(['opencode', 'qoder', 'codebuddy', 'copilot', 'trae'].map(id => [id, { enabled: false }])) };
 function setConfig(extra = {}) { writeFileSync(join(home, 'config.json'), JSON.stringify({ ...baseConfig, ...extra })); }
 setConfig();
 
@@ -43,6 +43,9 @@ const promptOnly = fixture('prompt-only', wsFallback, failedTask);
 const wsDirty = workspace('ws-dirty');
 const dirty = fixture('dirty', wsDirty, "fs.writeFileSync(" + JSON.stringify(join(wsDirty, 'dirty.txt')) + ",'x');" + failedTask());
 const dirtyBeta = fixture('dirty-beta', wsDirty, succeeded('should not launch'));
+const deniedFail = fixture('denied-fail', wsFallback, "console.log(JSON.stringify({type:'result',ok:false,error:{kind:'task',message:'denied task'},permission_denials:[{tool_name:'Read',tool_input:{file_path:" + JSON.stringify(join(wsFallback, 'required.txt')) + "}}]}));");
+const truncated = fixture('truncated', wsFallback, "console.log(JSON.stringify({type:'result',ok:false,error:{kind:'task',message:'overflow'}})); console.log('x'.repeat(4096));");
+const disabledBeta = fixture('disabled-beta', wsFallback, succeeded('disabled should not launch'));
 
 function agent(def, isolation = 'sandbox') {
   return { transport: 'cli', command: [process.execPath, def.file], stdin: 'prompt', capabilities: { read: true, write: true, readIsolation: isolation }, models: { read: ['test'], write: ['test'], smoke: ['test'] } };
@@ -54,6 +57,9 @@ writeFileSync(registry, JSON.stringify({ agents: {
   promptonly: agent(promptOnly, 'prompt'),
   dirty: agent(dirty, 'sandbox'),
   dirtybeta: agent(dirtyBeta, 'permission'),
+  deniedfail: agent(deniedFail, 'sandbox'),
+  truncated: agent(truncated, 'sandbox'),
+  disabledbeta: { ...agent(disabledBeta, 'permission'), enabled: false },
 } }));
 
 function call(name, args) {
@@ -144,6 +150,40 @@ try {
   assert.equal(existsSync(dirtyBeta.marker), false);
   clear(dirty, dirtyBeta);
 
+  const deniedFallback = call('run', { ...base, order: ['deniedfail', 'beta'], auto_fallback: true });
+  assert.equal(deniedFallback.status, 'failed');
+  assert.equal(deniedFallback.attempts.length, 1);
+  assert.equal(deniedFallback.attempts[0].fallback.allowed, false);
+  assert.equal(deniedFallback.attempts[0].fallback.gates.noAccessBlock, false);
+  assert.equal(existsSync(beta.marker), false);
+  clear(deniedFail, beta);
+
+  const truncatedRun = call('run', { ...base, order: ['truncated', 'beta'], auto_fallback: true });
+  assert.equal(truncatedRun.status, 'failed');
+  assert.equal(truncatedRun.attempts.length, 1);
+  assert.equal(truncatedRun.attempts[0].fallback.allowed, false);
+  assert.equal(truncatedRun.attempts[0].fallback.gates.outputComplete, false);
+  assert.equal(existsSync(beta.marker), false);
+  clear(truncated, beta);
+
+  const skipped = call('run', { ...base, order: ['alpha', 'disabledbeta', 'beta'], auto_fallback: true });
+  assert.equal(skipped.status, 'succeeded', JSON.stringify(skipped));
+  assert.equal(skipped.attempts.length, 2);
+  assert.equal(skipped.attempts[1].adapter, 'beta');
+  assert.equal(skipped.auto_fallback.used, 1);
+  assert.equal(skipped.full.autoFallback.events.length, 1);
+  assert.equal(skipped.full.autoFallback.events[0].to.adapter, 'beta');
+  assert.equal(existsSync(disabledBeta.marker), false);
+  clear(alpha, beta, disabledBeta);
+
+  const exhausted = call('run', { ...base, order: ['alpha', 'beta'], auto_fallback: true, max_attempts: 1 });
+  assert.equal(exhausted.status, 'failed');
+  assert.equal(exhausted.attempts.length, 1);
+  assert.equal(exhausted.auto_fallback.used, 0);
+  assert.equal(exhausted.full.autoFallback.events.length, 0);
+  assert.equal(existsSync(beta.marker), false);
+  clear(alpha, beta);
+
   const writeRun = call('run', { task: 'write task', cwd: wsFallback, mode: 'write', verify: ['exit /b 0'], wait_seconds: 20, order: ['alpha', 'beta'], auto_fallback: true });
   assert.equal(writeRun.status, 'failed');
   assert.equal(writeRun.attempts.length, 1);
@@ -170,7 +210,19 @@ try {
   assert.equal(cliMax.status, 'succeeded', JSON.stringify(cliMax));
   assert.equal(cliMax.autoFallback.used, 2);
   assert.equal(cliMax.attempts.length, 3);
-  console.log('PASS automatic fallback gates, events, policy default, budget caps, CLI/MCP flags');
+  const definitionFile = join(root, 'edit-agent.json');
+  const editDefinition = { id: 'editcheck', label: 'Edit Check', transport: 'cli', command: [process.execPath, beta.file], stdin: 'prompt', capabilities: { read: true, write: true, readIsolation: 'sandbox' }, models: { write: ['test'], read: ['test'], smoke: ['test'] } };
+  writeFileSync(definitionFile, JSON.stringify(editDefinition));
+  cli(['agents', 'add', '--file', definitionFile, '--json']);
+  let listed = cli(['agents', 'list', '--json']);
+  assert.equal(listed.agents.find(agent => agent.id === 'editcheck').capabilities.readIsolation, 'sandbox');
+  editDefinition.capabilities = { read: true, write: true };
+  writeFileSync(definitionFile, JSON.stringify(editDefinition));
+  cli(['agents', 'add', '--file', definitionFile, '--json']);
+  listed = cli(['agents', 'list', '--json']);
+  assert.equal(listed.agents.find(agent => agent.id === 'editcheck').capabilities.readIsolation, 'sandbox');
+
+  console.log('PASS automatic fallback gates, events, policy default, budget caps, CLI/MCP flags, denial/truncation blocks, deferred handoff, readIsolation preservation');
 } finally {
   rmSync(root, { recursive: true, force: true, maxRetries: 3 });
 }

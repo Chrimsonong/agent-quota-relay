@@ -54,8 +54,13 @@ fn main() {
         .replace(
             "      if (detail.errorKind) lines.push(ERRORS[detail.errorKind] || '未知原因');",
             "      if (detail.errorKind) lines.push(ERRORS[detail.errorKind] || '未知原因');\n      if (detail.autoFallbackUsed) lines.push(`自动接力 ${detail.autoFallbackUsed} 次`);",
+        )
+        .replace(
+            "        capabilities: { read: readCap.checked, write: writeCap.checked },",
+            "        capabilities: { read: readCap.checked, write: writeCap.checked, ...(definition?.capabilities?.readIsolation ? { readIsolation: definition.capabilities.readIsolation } : {}) },",
         );
     assert!(console_tail.contains("自动接力"));
+    assert!(console_tail.contains("definition?.capabilities?.readIsolation"));
     script.push_str(&console_tail);
     fs::write(ui.join("assets/app.mjs"), script).unwrap();
     tauri_build::build()
