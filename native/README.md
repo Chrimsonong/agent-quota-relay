@@ -2,6 +2,8 @@
 
 原生版本由两个 Cargo 工程组成。core 提供 CLI、stdio MCP 与工作进程。Tauri 桌面进程提供面板、托盘和配置控制台。控制台 HTML/CSS/JavaScript 在编译时从现有界面生成，窗口内通过 Tauri IPC 调用 Rust。运行 Relay 本身无需 Electron、Node.js 或 HTTP 服务。外部代理如使用 Node.js，仍由该代理维护自己的运行环境。
 
+Windows x64 用户可在 [v0.6.0 Release](https://github.com/Chrimsonong/agent-quota-relay/releases/tag/v0.6.0) 下载 `AgentQuotaRelay-0.6.0-windows-x64.zip`。解压后核对包内 `SHA256SUMS.txt`，通过 `aqr-desktop.exe` 打开托盘仪表盘，或用 `open-console.cmd` 打开独立控制台。桌面端需要 WebView2 Runtime。
+
 ## 构建和测试
 
 Windows x64 环境需要 Rust、Cargo、与目标 ABI 匹配的链接器，以及 WebView2 Runtime。具备这些环境后，从仓库根目录运行 PowerShell 7：
@@ -34,7 +36,7 @@ pwsh -File native/tests/migration.ps1 -CoreExe <agent-bridge.exe> -DesktopExe <a
 - `agent-bridge.exe status --refresh --adapter <id> --json` 执行指定代理的静态检查。
 - `agent-bridge.exe mcp` 提供 stdio MCP 的七个原有工具。
 - `agent-bridge.exe console [--no-open] [--port <port>]` 启动回环 IPv4 的本机浏览器控制台；每次启动生成新的会话令牌，默认打开浏览器并自动选择空闲端口。
-- `aqr-desktop.exe` 打开面板和托盘，`--console` 直接进入 Tauri 配置控制台；主面板与控制台的运行详情均由 Tauri 客户端展示自动接力次数（旧版网页/Electron 文件不改）。
+- `aqr-desktop.exe` 打开面板和托盘。托盘主面板以无边框浮窗呈现，点击其他窗口后自动收起，也可以通过品牌栏拖动。`--console` 直接进入 Tauri 配置控制台；主面板与控制台的运行详情均由 Tauri 客户端展示自动接力次数（旧版网页/Electron 文件不改）。
 - `open-console.cmd` 可从发行目录双击启动控制台。
 
 ## 只读任务自动接力

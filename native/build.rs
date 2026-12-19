@@ -5,9 +5,13 @@ fn main() {
     println!("cargo:rerun-if-changed={}", renderer.display());
     println!("cargo:rerun-if-changed=src/bridge.js");
     fs::create_dir_all(ui.join("styles")).unwrap();
-    for file in ["styles/app.css", "styles/tokens.css"] {
-        fs::copy(renderer.join(file), ui.join(file)).unwrap();
-    }
+    fs::copy(renderer.join("styles/tokens.css"), ui.join("styles/tokens.css")).unwrap();
+    let panel_css = fs::read_to_string(renderer.join("styles/app.css")).unwrap();
+    fs::write(
+        ui.join("styles/app.css"),
+        format!("{panel_css}\n.panel {{ background: #f2f2f7; }}\n"),
+    )
+    .unwrap();
     let renderer_app = fs::read_to_string(renderer.join("app.mjs"))
         .unwrap()
         .replace(

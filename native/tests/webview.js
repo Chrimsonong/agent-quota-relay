@@ -7,7 +7,13 @@
       : visible('dashboard') && document.querySelector('#host-revision')?.innerText.length === 8;
     if (loaded) {
       const bad = await send('dashboard',{hostId:'../invalid'});
-      await send('smoke',{ok:bad.ok===false && bad.error.code==='NOT_FOUND',width:innerWidth,height:innerHeight});
+      const frame = await send('window-decorated', {});
+      const frameOk = frame.ok && frame.data?.decorated === !panel;
+      const backgroundOk = !panel || getComputedStyle(document.querySelector('.panel')).backgroundColor === 'rgb(242, 242, 247)';
+      await send('smoke',{
+        ok: bad.ok === false && bad.error.code === 'NOT_FOUND' && frameOk && backgroundOk,
+        frameOk, backgroundOk, width: innerWidth, height: innerHeight
+      });
       if(panel) document.querySelector('#console').click();
       return;
     }

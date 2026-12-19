@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agent-quota-relay"
-version = "0.6.0-dev"
+version = "0.6.0"
 dependencies = [
  "relay-core",
  "serde_json",
@@ -2321,7 +2321,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "relay-core"
-version = "0.6.0-dev"
+version = "0.6.0"
 dependencies = [
  "chrono",
  "regex",

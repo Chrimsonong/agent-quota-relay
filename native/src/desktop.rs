@@ -256,6 +256,11 @@ async fn relay(window: tauri::WebviewWindow, channel: String, payload: Value) ->
     let hosts = discover();
     let result = match channel.as_str() {
         #[cfg(all(debug_assertions, feature = "ui-smoke"))]
+        "window-decorated" => window
+            .is_decorated()
+            .map(|decorated| json!({"decorated": decorated}))
+            .map_err(|e| e.to_string()),
+        #[cfg(all(debug_assertions, feature = "ui-smoke"))]
         "smoke" => {
             println!("WebView {} {}", window.label(), payload);
             if payload["ok"] != true {
@@ -268,6 +273,10 @@ async fn relay(window: tauri::WebviewWindow, channel: String, payload: Value) ->
         "console" if window.label() == "main" => {
             open_console(window.app_handle()).map(|_| Value::Null)
         }
+        "drag-panel" if window.label() == "main" => window
+            .start_dragging()
+            .map(|_| Value::Null)
+            .map_err(|e| e.to_string()),
         "registry" if window.label() == "console" => registry_request(&payload),
         "hosts" => Ok(
             json!({"hosts":hosts.iter().map(|h|json!({"id":h.id,"label":h.label,"host":h.relay.host})).collect::<Vec<_>>()}),
@@ -398,6 +407,7 @@ fn main() {
                             if let Some(w) = main {
                                 let _ = w.center();
                                 let _ = w.show();
+                                let _ = w.set_focus();
                             }
                         }
                         "startup" if !cfg!(debug_assertions) => {
@@ -410,6 +420,7 @@ fn main() {
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let tauri::tray::TrayIconEvent::Click {
+                        button: tauri::tray::MouseButton::Left,
                         button_state: tauri::tray::MouseButtonState::Up,
                         ..
                     } = event
@@ -429,9 +440,22 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    tauri::WindowEvent::Focused(false) => {
+                        // Give a tray click or a quick refocus time to finish before hiding.
+                        let panel = window.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            if matches!(panel.is_focused(), Ok(false)) {
+                                let _ = panel.hide();
+                            }
+                        });
+                    }
+                    _ => {}
                 }
             }
         })
