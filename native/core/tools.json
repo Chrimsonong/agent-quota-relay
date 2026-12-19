@@ -1,0 +1,259 @@
+[
+  {
+    "name": "bridge_status",
+    "description": "Probe the configured agent CLIs: installation, authentication, availability/cooldown state, observed cost and call order. Static by default; live=true sends one tiny real request per adapter (costs a small amount of quota).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "live": {
+          "type": "boolean",
+          "description": "Send one tiny request to verify callability and measure latency/cost."
+        },
+        "adapter": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Limit a live probe to one registered agent."
+        },
+        "refresh": {
+          "type": "boolean",
+          "description": "Ignore the static probe cache."
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "description": "Registered agent id. Call bridge_agents to list available ids."
+          },
+          "description": "Override the displayed order."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_run",
+    "description": "Delegate a scoped coding or read-only review task to the first usable agent CLI. Read bridge_status preferences before planning eligible staged work. Runs detached; always pass verify commands for write tasks.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "task",
+        "cwd"
+      ],
+      "properties": {
+        "task": {
+          "type": "string",
+          "description": "Self-contained task specification: goal, scope, constraints, expected report."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "Absolute workspace directory for the delegated CLI."
+        },
+        "read_roots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "Absolute read-only file or directory outside the workspace."
+          },
+          "maxItems": 16,
+          "description": "Explicit read-only roots. Adapters that cannot grant read-only access are skipped."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "write",
+            "read"
+          ],
+          "description": "write (default) or read-only review."
+        },
+        "verify": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Commands the bridge reruns itself; all must exit 0 for success."
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "description": "Registered agent id. Call bridge_agents to list available ids."
+          },
+          "description": "Override agent order for this run."
+        },
+        "adapter": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Use only this registered agent."
+        },
+        "stage": {
+          "type": "object",
+          "description": "Opt into a controller-planned write stage. Requires a clean checkout of the accepted baseline.",
+          "required": [
+            "id",
+            "baseline"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._-]+$",
+              "maxLength": 80
+            },
+            "baseline": {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            "handoff": {
+              "type": "string",
+              "maxLength": 4000,
+              "description": "Accepted artifacts, verification and assumptions the next adapter needs."
+            }
+          },
+          "additionalProperties": false
+        },
+        "model": {
+          "type": "string",
+          "description": "Override model for this run."
+        },
+        "timeout_sec": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 86400,
+          "description": "Override the per-attempt adapter or policy timeout in seconds."
+        },
+        "max_attempts": {
+          "type": "number",
+          "description": "Total attempts across adapters (default 4)."
+        },
+        "force": {
+          "type": "boolean",
+          "description": "Ignore auth/quota/cooldown preflight blocks."
+        },
+        "wait_seconds": {
+          "type": "number",
+          "description": "How long to wait for completion before returning run_id (default 20, max 90)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_wait",
+    "description": "Wait for a detached bridge run to finish, or return its current progress.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "run_id"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
+          "description": "Run id returned by bridge_run."
+        },
+        "wait_seconds": {
+          "type": "number",
+          "description": "Maximum wait (default 30, max 90)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_cancel",
+    "description": "Request a stop for a supported run in this host. Use bridge_wait or bridge_report to confirm the outcome and inspect workspace changes before retrying.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "run_id"
+      ],
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
+          "description": "Run id returned by bridge_run."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_report",
+    "description": "Read the full evidence bundle for a run: attempts, verification output, changed files, cost, logs and final report.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$",
+          "description": "Defaults to the latest run."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_agents",
+    "description": "Read-only discovery of registered execution agents, their transport, capabilities, permissions and configured models. Agent registration is local-only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Optional agent id; omit to list all registered agents."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "bridge_config",
+    "description": "Read the host configuration or save adapter order and model preferences.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "set_order",
+            "set_models"
+          ],
+          "description": "Default get."
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "description": "Registered agent id. Call bridge_agents to list available ids."
+          }
+        },
+        "adapter": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+          "description": "Registered agent id. Call bridge_agents to list available ids."
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write"
+          ],
+          "description": "Required for set_models. Optional for set_order; omitted updates both modes."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 20
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+]

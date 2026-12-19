@@ -1,0 +1,13 @@
+{
+  "productName": "Agent Quota Relay",
+  "version": "0.6.0-dev",
+  "identifier": "io.agentquotarelay.desktop",
+  "build": { "frontendDist": "gen/web" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      { "title": "Agent Quota Relay", "width": 420, "height": 690, "minWidth": 360, "minHeight": 480 }
+    ]
+  },
+  "bundle": { "icon": ["../desktop/resources/icon.ico"] }
+}

@@ -1,0 +1,35 @@
+[
+  {
+    "id": "workbuddy",
+    "label": "WorkBuddy / CodeBuddy CN",
+    "appName": "WorkBuddy",
+    "protocol": "workbuddy://home",
+    "officialUrl": "https://www.workbuddy.cn/docs/workbuddy/Overview",
+    "entry": "官方客户端首页；积分与活动入口以当前客户端显示为准",
+    "rule": "官方未公开统一的每日签到规则，本工具只负责打开官方客户端。",
+    "eligibility": "以官方客户端显示为准",
+    "reminder": "打开 WorkBuddy 查看官方积分与活动入口"
+  },
+  {
+    "id": "trae",
+    "label": "TRAE CN",
+    "appName": "TRAE CN",
+    "protocol": "trae-cn://",
+    "officialUrl": "https://docs.trae.cn/ide_plans-and-billing",
+    "entry": "头像菜单 → 签到",
+    "rule": "官方说明：免费用户每日 100 积分，会员每日 200 积分。",
+    "eligibility": "已登录 TRAE CN 个人账户",
+    "reminder": "TRAE CN 今日签到"
+  },
+  {
+    "id": "qoder",
+    "label": "Qoder CN",
+    "appName": "Qoder CN",
+    "protocol": "qoder-cn://",
+    "officialUrl": "https://docs.qoder.cn/zh/events/100credits",
+    "entry": "左下角用量面板 → 礼物图标",
+    "rule": "符合资格可每日领取 100 Credits；免费体验版自 2026-11-19 起不再开放。",
+    "eligibility": "试用期、个人付费订阅或有效会员卡用户",
+    "reminder": "Qoder CN 今日领取"
+  }
+]

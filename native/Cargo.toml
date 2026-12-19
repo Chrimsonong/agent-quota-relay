@@ -1,0 +1,23 @@
+[package]
+name = "agent-quota-relay"
+version = "0.6.0-dev"
+edition = "2021"
+default-run = "aqr-desktop"
+
+[[bin]]
+name = "aqr-desktop"
+path = "src/desktop.rs"
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+relay-core = { path = "core" }
+tauri = { version = "2", features = ["tray-icon","custom-protocol"] }
+
+[build-dependencies]
+tauri-build = "2"
+
+[profile.dev]
+debug = 0
+
+[features]
+ui-smoke = []
