@@ -126,6 +126,14 @@
           "type": "number",
           "description": "Total attempts across adapters (default 4)."
         },
+        "auto_fallback": {
+          "type": "boolean",
+          "description": "Allow a clean read-only attempt to fall back to the next adapter (default false)."
+        },
+        "max_auto_fallbacks": {
+          "type": "number",
+          "description": "Maximum automatic fallbacks in this run (0-3, default 1)."
+        },
         "force": {
           "type": "boolean",
           "description": "Ignore auth/quota/cooldown preflight blocks."

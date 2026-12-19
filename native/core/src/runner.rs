@@ -159,9 +159,23 @@ fn normalize(args: &Value, cfg: &Value, home: &Path) -> Result<Value, String> {
         return Err("Invalid timeout".into());
     }
     let timeout = config::parse_run_timeout(args.get("timeout_sec"), "timeout_sec")?;
+    let auto_fallback = args["auto_fallback"]
+        .as_bool()
+        .or_else(|| args["autoFallback"].as_bool())
+        .unwrap_or_else(|| cfg["policy"]["autoFallback"] == true);
+    let configured_max = crate::auto_fallback::normalize_max_auto_fallbacks(
+        cfg["policy"].get("maxAutoFallbacks"),
+        1,
+    );
+    let max_auto_fallbacks = crate::auto_fallback::normalize_max_auto_fallbacks(
+        args.get("max_auto_fallbacks")
+            .or_else(|| args.get("maxAutoFallbacks")),
+        configured_max,
+    );
     let mut request = json!({"task":task,"mode":mode,"cwd":cwd.to_string_lossy().trim_start_matches(r"\\?\"),
         "verify":verify,"order":order,"readRoots":array("read_roots")?,"model":args["model"],
         "maxAttempts":args["max_attempts"].as_u64().unwrap_or_else(||cfg["policy"]["maxAttempts"].as_u64().unwrap_or(4)),
+        "autoFallback":auto_fallback,"maxAutoFallbacks":max_auto_fallbacks,
         "force":args["force"]==true});
     if let Some(t) = timeout {
         request["timeoutSec"] = json!(t)
@@ -299,7 +313,8 @@ impl Relay {
         fs::create_dir(&dir).map_err(|e| e.to_string())?;
         let dir = self.run_base(&id)?;
         let at = now();
-        let mut run = json!({"id":id,"request":request,"controlVersion":1,"status":"starting","createdAt":at,"updatedAt":at,"attempts":[],"skipped":[]});
+        let auto_fallback_state = json!({"enabled":request["autoFallback"],"max":request["maxAutoFallbacks"],"used":0,"events":[]});
+        let mut run = json!({"id":id,"request":request,"controlVersion":1,"status":"starting","createdAt":at,"updatedAt":at,"attempts":[],"skipped":[],"autoFallback":auto_fallback_state});
         storage::update(&dir, "request", |v| {
             *v = request;
             Ok(())
@@ -425,6 +440,19 @@ fn denial_path(candidate: &str) -> PathBuf {
         std::env::current_dir().unwrap_or_default().join(candidate)
     };
     path_identity(&absolute)
+}
+
+fn has_needs_access(result: &Value) -> bool {
+    let flagged = |text: &str| {
+        text.lines().any(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower
+                .find("needs_access:")
+                .is_some_and(|index| !lower[index + "needs_access:".len()..].trim().is_empty())
+        })
+    };
+    flagged(result["text"].as_str().unwrap_or(""))
+        || flagged(result["error"]["message"].as_str().unwrap_or(""))
 }
 
 fn denial_verdict(request: &Value, result: &Value, cwd: &Path) -> Option<Value> {
@@ -674,11 +702,25 @@ impl Relay {
         let log = self.home.join("logs").join(run["id"].as_str().unwrap());
         fs::create_dir_all(&log).map_err(|e| e.to_string())?;
         let mut count = 0u64;
-        for item in status["adapters"].as_array().unwrap() {
+        let order_ids: Vec<String> = request["order"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let mut pending_fallback: Option<Value> = None;
+        'candidates: for item in status["adapters"].as_array().unwrap() {
             let id = item["id"].as_str().unwrap();
             if !request["order"].as_array().unwrap().contains(&item["id"]) {
                 continue;
             }
+            let remaining_candidates: Vec<String> = order_ids
+                .iter()
+                .skip_while(|candidate| candidate.as_str() != id)
+                .skip(1)
+                .cloned()
+                .collect();
             let a = &cfg["adapters"][id];
             if item["currentHost"] == true
                 || item["disabled"] == true
@@ -745,6 +787,22 @@ impl Relay {
                         break;
                     }
                 };
+                if let Some(pending) = pending_fallback.take() {
+                    let used = run["autoFallback"]["used"].as_u64().unwrap_or(0);
+                    run["autoFallback"]["used"] = json!(used + 1);
+                    run["autoFallback"]["events"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({
+                            "at": now(),
+                            "from": pending["from"],
+                            "to": {"adapter": id},
+                            "reason": pending["reason"],
+                            "gates": pending["gates"],
+                        }));
+                    run["updatedAt"] = json!(now());
+                    save(dir, run)?;
+                }
                 count += 1;
                 let timeout = config::attempt_timeout(&cfg, id, request.get("timeoutSec"))?;
                 let (before, partial) = evidence(cwd);
@@ -780,6 +838,7 @@ impl Relay {
                 } else {
                     adapters::parse_with_usage(id, &out.stdout, &out.stderr, out.code, &usage)
                 };
+                let denial_error = denial_verdict(&request, &result, cwd);
                 if out.timed_out || out.cancelled {
                     if out.cancelled {
                         run["cancellationObserved"] = true.into();
@@ -794,9 +853,9 @@ impl Relay {
                     result = json!({"ok":false,"error":{"kind":"task","message":"Agent output exceeded the configured limit"}});
                 }
                 if result["ok"] == true {
-                    if let Some(error) = denial_verdict(&request, &result, cwd) {
+                    if let Some(error) = denial_error.as_ref() {
                         result["ok"] = json!(false);
-                        result["error"] = error;
+                        result["error"] = error.clone();
                     }
                 }
                 let mut checks = vec![];
@@ -855,12 +914,53 @@ impl Relay {
                     result["error"] = json!({"kind":"policy","message":"Read-only workspace evidence incomplete"});
                 }
                 let ok = result["ok"] == true;
+                let error_kind = result["error"]["kind"].as_str().unwrap_or("task");
+                let fallback_decision = if ok {
+                    None
+                } else {
+                    let used = run["autoFallback"]["used"].as_u64().unwrap_or(0);
+                    Some(crate::auto_fallback::evaluate(
+                        &crate::auto_fallback::FallbackInput {
+                            request: &request,
+                            adapter: a,
+                            error_kind,
+                            process_stopped: !out.cancelled && !dir.join("stop-requested").is_dir(),
+                            output_complete: !out.truncated,
+                            evidence_clean: changed.is_empty()
+                                && !partial
+                                && !push_detected
+                                && !stage_changed,
+                            no_access_block: denial_error.is_none()
+                                && !has_needs_access(&result)
+                                && !matches!(
+                                    error_kind,
+                                    "permission_denied" | "permission" | "needs_access"
+                                ),
+                            used,
+                            remaining_candidates: &remaining_candidates,
+                        },
+                    ))
+                };
+                let fallback_allowed = fallback_decision
+                    .as_ref()
+                    .is_some_and(|decision| decision["allowed"] == true);
+                let attempt_fallback = fallback_decision.as_ref().map_or(Value::Null, |decision| {
+                    json!({"allowed":decision["allowed"],"reason":decision["reason"],"gates":decision["gates"]})
+                });
                 let attempt = json!({"index":count,"adapter":id,"model":model,"status":if ok{"ok"}else{"failed"},
-                    "timeoutSec":timeout,"durationMs":start.elapsed().as_millis(),"result":result,"error":result["error"],"verify":checks,"evidence":summary});
+                    "timeoutSec":timeout,"durationMs":start.elapsed().as_millis(),"result":result,"error":result["error"],"verify":checks,"evidence":summary,"fallback":attempt_fallback});
                 run["attempts"].as_array_mut().unwrap().push(attempt);
                 run["evidence"] = json!({"summary":summary});
                 run["updatedAt"] = json!(now());
                 run["error"] = result["error"].clone();
+                if fallback_allowed {
+                    let decision = fallback_decision.as_ref().unwrap();
+                    pending_fallback = Some(json!({
+                        "from": {"attempt":count,"adapter":id,"model":model,"kind":error_kind},
+                        "reason": decision["reason"],
+                        "gates": decision["gates"],
+                    }));
+                }
                 save(dir, run)?;
                 if mode == "write" {
                     fs::remove_file(&recovery).map_err(|e| e.to_string())?;
@@ -916,8 +1016,13 @@ impl Relay {
                     result["adapter"] = json!(id);
                     result["model"] = json!(model);
                     result["changedFiles"] = json!(changed);
+                    result["fallbackUsed"] = run["autoFallback"]["used"].clone();
                     run["result"] = result;
                     return Ok(());
+                }
+                if fallback_allowed {
+                    run["updatedAt"] = json!(now());
+                    continue 'candidates;
                 }
                 save(dir, run)?;
                 return Err("Automatic fallback stopped after a launched attempt failed".into());
@@ -935,6 +1040,21 @@ mod tests {
         let path = path.map_or(Value::Null, |path| json!(path.to_string_lossy()));
         json!({"meta":{"permissionDenials":{"count":1,"items":[{"tool":tool,"path":path,
             "reason":"denied","reasonType":"permission"}]}}})
+    }
+
+    #[test]
+    fn needs_access_markers_are_detected_in_text_and_error_message() {
+        assert!(has_needs_access(
+            &json!({"text":"NEEDS_ACCESS: C:/required/file"})
+        ));
+        assert!(has_needs_access(
+            &json!({"text":"notes\n  needs_access: /tmp/secret"})
+        ));
+        assert!(has_needs_access(
+            &json!({"error":{"message":"failed: NEEDS_ACCESS: D:/data/x"}})
+        ));
+        assert!(!has_needs_access(&json!({"text":"no explicit request"})));
+        assert!(!has_needs_access(&json!({"text":"NEEDS_ACCESS:   "})));
     }
 
     #[test]

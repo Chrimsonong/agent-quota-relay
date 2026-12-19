@@ -18,6 +18,8 @@ cargo test --manifest-path native/core/Cargo.toml --locked
 ```powershell
 node native/tests/mcp.mjs <agent-bridge.exe>
 node native/tests/cli.mjs <agent-bridge.exe>
+node native/tests/safety.mjs <agent-bridge.exe>
+node native/tests/auto-fallback.mjs <agent-bridge.exe>
 node native/tests/console.mjs <agent-bridge.exe>
 node native/tests/worker.mjs <agent-bridge.exe>
 node native/tests/recovery.mjs <agent-bridge.exe>
@@ -32,8 +34,19 @@ pwsh -File native/tests/migration.ps1 -CoreExe <agent-bridge.exe> -DesktopExe <a
 - `agent-bridge.exe status --refresh --adapter <id> --json` 执行指定代理的静态检查。
 - `agent-bridge.exe mcp` 提供 stdio MCP 的七个原有工具。
 - `agent-bridge.exe console [--no-open] [--port <port>]` 启动回环 IPv4 的本机浏览器控制台；每次启动生成新的会话令牌，默认打开浏览器并自动选择空闲端口。
-- `aqr-desktop.exe` 打开面板和托盘，`--console` 直接进入配置控制台。
+- `aqr-desktop.exe` 打开面板和托盘，`--console` 直接进入 Tauri 配置控制台；主面板与控制台的运行详情均由 Tauri 客户端展示自动接力次数（旧版网页/Electron 文件不改）。
 - `open-console.cmd` 可从发行目录双击启动控制台。
+
+## 只读任务自动接力
+
+只读任务可显式开启受控自动接力（默认关闭，写任务与分阶段任务不受影响）：
+
+- 配置：`policy.autoFallback`（默认 `false`）、`policy.maxAutoFallbacks`（0–3，默认 1）。
+- MCP：`bridge_run` 支持 `auto_fallback`、`max_auto_fallbacks`；CLI：`--auto-fallback`、`--no-auto-fallback`、`--max-auto-fallbacks`。`--no-auto-fallback` 优先于请求文件中的 `autoFallback`。
+- 适配器能力：`capabilities.readIsolation` 可为 `none`、`prompt`、`permission`、`sandbox`；只有 `permission` 或 `sandbox` 允许自动接力。内置默认值为 OpenCode `none`、Qoder/CodeBuddy/Copilot `prompt`、TRAE `sandbox`；ACP `workspace-v1` 自定义代理默认 `permission`，CLI 自定义代理默认 `none`。
+- 转给下一个候选适配器前必须同时满足：只读且显式开启、错误类别为 `timeout`/`task`/`quota`/`transient`、适配器声明强制只读隔离、进程树退出已确认、输出未截断、工作区证据完整且无变化、无权限拒绝、`NEEDS_ACCESS` 显式路径请求或额外路径请求、自动接力预算未用完、还有后续候选。同一适配器的其他模型不会重试。失败结果附带的权限拒绝元数据同样会阻止接力。
+- 只有真正选中并启动下一个可运行适配器时，才记录交接事件、递增已用次数并使用实际适配器 ID；被停用/预检失败而跳过的适配器或达到尝试上限时不会产生虚假交接。
+- 每次交接记录在 `run.json` 的 `autoFallback.events`、MCP 报告的 `auto_fallback` 以及 Tauri 客户端运行详情中。Tauri 控制台再次编辑代理定义时会保留原有 `readIsolation`，后端更新也会在省略该字段时沿用旧值。
 
 ## 已安装宿主迁移
 

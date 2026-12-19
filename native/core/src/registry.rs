@@ -292,6 +292,15 @@ fn timeout(value: &Value) -> Result<u64, String> {
     Ok(seconds as u64)
 }
 
+fn preserve_existing_read_isolation(existing: Option<&Value>, mut input: Value) -> Value {
+    if input["capabilities"].is_object() && input["capabilities"].get("readIsolation").is_none() {
+        if let Some(level) = existing.and_then(|value| value["capabilities"].get("readIsolation")) {
+            input["capabilities"]["readIsolation"] = level.clone();
+        }
+    }
+    input
+}
+
 pub fn validate_agent(input: &Value) -> Result<Value, String> {
     if !input.is_object() {
         return Err("Agent definition must be an object.".into());
@@ -340,6 +349,19 @@ pub fn validate_agent(input: &Value) -> Result<Value, String> {
     {
         return Err("capabilities.read and capabilities.write must be booleans.".into());
     }
+    let read_isolation = match capabilities.get("readIsolation") {
+        Some(value) => value
+            .as_str()
+            .filter(|value| crate::auto_fallback::READ_ISOLATION_LEVELS.contains(value))
+            .ok_or(
+                "capabilities.read/write must be booleans and readIsolation must be none, prompt, permission or sandbox.",
+            )?
+            .to_owned(),
+        None if transport == "acp" && required_permissions == "workspace-v1" => {
+            "permission".to_owned()
+        }
+        None => "none".to_owned(),
+    };
     let default_label = json!(id);
     let label = if truthy(&input["label"]) {
         &input["label"]
@@ -353,7 +375,7 @@ pub fn validate_agent(input: &Value) -> Result<Value, String> {
         "command": string_array(&input["command"], "command", 24, 1024, true)?,
         "enabled": input["enabled"] != false,
         "models": clean_models(&input["models"])?,
-        "capabilities": {"read": capabilities["read"], "write": capabilities["write"]},
+        "capabilities": {"read": capabilities["read"], "write": capabilities["write"], "readIsolation": read_isolation},
         "permissions": required_permissions,
         "source": "registry"
     });
@@ -506,7 +528,11 @@ pub fn request(p: &Value) -> Result<Value, String> {
             }
             (Some("POST"), Some(kind @ ("agents" | "controllers"))) => {
                 let def = if kind == "agents" {
-                    validate_agent(&p["definition"])?
+                    let input = p["definition"].clone();
+                    let existing = input["id"]
+                        .as_str()
+                        .and_then(|id| next["agents"].get(id.trim().to_lowercase().as_str()));
+                    validate_agent(&preserve_existing_read_isolation(existing, input))?
                 } else {
                     validate_controller(&p["definition"])?
                 };
@@ -569,6 +595,14 @@ mod tests {
         assert_eq!(registry["agents"]["my-cli"]["stdin"], "prompt");
         assert_eq!(registry["agents"]["my-cli"]["permissions"], "agent-managed");
         assert_eq!(
+            registry["agents"]["my-acp"]["capabilities"]["readIsolation"],
+            "permission"
+        );
+        assert_eq!(
+            registry["agents"]["my-cli"]["capabilities"]["readIsolation"],
+            "none"
+        );
+        assert_eq!(
             registry["agents"]["my-cli"]["cli"]["output"]["profile"],
             "bridge-result-v1"
         );
@@ -601,6 +635,11 @@ mod tests {
                 "credentials",
             ),
             ("capabilities", json!({"read": true}), "capabilities"),
+            (
+                "capabilities",
+                json!({"read": true, "write": true, "readIsolation": "trust-me"}),
+                "readIsolation",
+            ),
             ("models", json!({"smoke": []}), "models.smoke"),
             ("acp", json!({"protocolVersion": 2}), "protocolVersion"),
             ("acp", json!({"modeOptionId": "mode"}), "provided together"),
@@ -638,6 +677,22 @@ mod tests {
         assert!(validate(&json!({"enabled": "true"})).is_err());
         assert!(validate(&json!({"version": 2})).is_err());
         assert!(validate(&json!({"controllers": []})).is_err());
+    }
+
+    #[test]
+    fn preserves_explicit_read_isolation_when_updating_agent() {
+        let mut existing = cli_agent();
+        existing["capabilities"]["readIsolation"] = json!("sandbox");
+        let existing = validate_agent(&existing).unwrap();
+        assert_eq!(existing["capabilities"]["readIsolation"], "sandbox");
+        let merged = preserve_existing_read_isolation(Some(&existing), cli_agent());
+        assert_eq!(merged["capabilities"]["readIsolation"], "sandbox");
+        let mut explicit = cli_agent();
+        explicit["capabilities"]["readIsolation"] = json!("none");
+        let updated = preserve_existing_read_isolation(Some(&existing), explicit);
+        assert_eq!(updated["capabilities"]["readIsolation"], "none");
+        let fresh = preserve_existing_read_isolation(None, cli_agent());
+        assert!(fresh["capabilities"].get("readIsolation").is_none());
     }
 
     #[test]

@@ -28,7 +28,7 @@ writeFileSync(join(state, 'config.json'), JSON.stringify({
 const runDir = join(state, 'runs', 'run-live');
 mkdirSync(runDir, { recursive: true });
 const startedAt = new Date().toISOString();
-writeFileSync(join(runDir, 'run.json'), JSON.stringify({ id: 'run-live', controlVersion: 1, status: 'running', createdAt: startedAt, updatedAt: startedAt, request: { mode: 'read' }, attempts: [] }));
+writeFileSync(join(runDir, 'run.json'), JSON.stringify({ id: 'run-live', controlVersion: 1, status: 'running', createdAt: startedAt, updatedAt: startedAt, request: { mode: 'read' }, attempts: [], autoFallback: { enabled: true, max: 1, used: 1, events: [] } }));
 writeFileSync(join(runDir, 'progress.json'), JSON.stringify({ phase: 'agent', startedAt, deadlineAt: startedAt }));
 mkdirSync(join(runDir, 'stop-requested'));
 
@@ -89,6 +89,7 @@ try {
   const listed = view.runs.find(r => r.id === 'run-live');
   assert.equal(listed.progress.phase, 'execution');
   assert.equal(listed.stopState, 'requested');
+  assert.equal(listed.autoFallbackUsed, 1);
 
   const live = await request(port, '/api/hosts/custom/runs/run-live', auth);
   assert.equal(live.status, 200, live.body);
@@ -96,6 +97,7 @@ try {
   assert.equal(liveRun.status, 'running');
   assert.equal(liveRun.progress.phase, 'execution');
   assert.equal(liveRun.stopState, 'requested');
+  assert.equal(liveRun.autoFallbackUsed, 1);
 
   const missing = await request(port, '/api/hosts/custom/runs/not-found', auth);
   assert.equal(missing.status, 404);

@@ -23,6 +23,8 @@ pub fn defaults() -> Value {
             "maxAttempts": 4,
             "timeoutSec": 900,
             "verifyTimeoutSec": 300,
+            "autoFallback": false,
+            "maxAutoFallbacks": 1,
             "maxPromptChars": 120000,
             "maxOutputBytes": 8388608,
             "cooldownMinutes": {
@@ -41,7 +43,7 @@ pub fn defaults() -> Value {
                 "enabled": true,
                 "transport": "cli",
                 "hostId": "opencode",
-                "capabilities": { "read": false, "write": true },
+                "capabilities": { "read": false, "write": true, "readIsolation": "none" },
                 "acp": {
                     "protocolVersion": 1,
                     "modelOptionId": "model",
@@ -57,10 +59,12 @@ pub fn defaults() -> Value {
             },
             "qoder": {
                 "enabled": true,
+                "capabilities": { "read": true, "write": true, "readIsolation": "prompt" },
                 "models": { "write": ["Auto"], "read": ["Fast"], "smoke": ["Fast"] }
             },
             "codebuddy": {
                 "enabled": true,
+                "capabilities": { "read": true, "write": true, "readIsolation": "prompt" },
                 "models": {
                     "write": ["glm-5.3-flash", "hy4flash-free"],
                     "read": ["glm-5.3-flash"],
@@ -69,11 +73,13 @@ pub fn defaults() -> Value {
             },
             "copilot": {
                 "enabled": true,
+                "capabilities": { "read": true, "write": true, "readIsolation": "prompt" },
                 "models": { "write": ["auto"], "read": ["auto"], "smoke": ["auto"] },
                 "maxAiCredits": 30
             },
             "trae": {
                 "enabled": true,
+                "capabilities": { "read": true, "write": true, "readIsolation": "sandbox" },
                 "models": {
                     "write": ["glm-5.3-flash"],
                     "read": ["glm-5.3-flash"],
@@ -429,6 +435,22 @@ mod tests {
             false
         );
         assert_eq!(config["adapters"]["copilot"]["maxAiCredits"], 30);
+        assert_eq!(config["policy"]["autoFallback"], false);
+        assert_eq!(config["policy"]["maxAutoFallbacks"], 1);
+        assert_eq!(
+            config["adapters"]["opencode"]["capabilities"]["readIsolation"],
+            "none"
+        );
+        for id in ["qoder", "codebuddy", "copilot"] {
+            assert_eq!(
+                config["adapters"][id]["capabilities"]["readIsolation"],
+                "prompt"
+            );
+        }
+        assert_eq!(
+            config["adapters"]["trae"]["capabilities"]["readIsolation"],
+            "sandbox"
+        );
     }
 
     #[test]
