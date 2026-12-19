@@ -46,6 +46,7 @@ const dirtyBeta = fixture('dirty-beta', wsDirty, succeeded('should not launch'))
 const deniedFail = fixture('denied-fail', wsFallback, "console.log(JSON.stringify({type:'result',ok:false,error:{kind:'task',message:'denied task'},permission_denials:[{tool_name:'Read',tool_input:{file_path:" + JSON.stringify(join(wsFallback, 'required.txt')) + "}}]}));");
 const truncated = fixture('truncated', wsFallback, "console.log(JSON.stringify({type:'result',ok:false,error:{kind:'task',message:'overflow'}})); console.log('x'.repeat(4096));");
 const disabledBeta = fixture('disabled-beta', wsFallback, succeeded('disabled should not launch'));
+const needsAccess = fixture('needs-access', wsFallback, "console.log(JSON.stringify({type:'result',ok:false,error:{kind:'task',message:'NEEDS_ACCESS: C:/required/file'}}));");
 
 function agent(def, isolation = 'sandbox') {
   return { transport: 'cli', command: [process.execPath, def.file], stdin: 'prompt', capabilities: { read: true, write: true, readIsolation: isolation }, models: { read: ['test'], write: ['test'], smoke: ['test'] } };
@@ -60,6 +61,7 @@ writeFileSync(registry, JSON.stringify({ agents: {
   deniedfail: agent(deniedFail, 'sandbox'),
   truncated: agent(truncated, 'sandbox'),
   disabledbeta: { ...agent(disabledBeta, 'permission'), enabled: false },
+  needsaccess: agent(needsAccess, 'sandbox'),
 } }));
 
 function call(name, args) {
@@ -157,6 +159,14 @@ try {
   assert.equal(deniedFallback.attempts[0].fallback.gates.noAccessBlock, false);
   assert.equal(existsSync(beta.marker), false);
   clear(deniedFail, beta);
+
+  const accessRun = call('run', { ...base, order: ['needsaccess', 'beta'], auto_fallback: true });
+  assert.equal(accessRun.status, 'failed');
+  assert.equal(accessRun.attempts.length, 1);
+  assert.equal(accessRun.attempts[0].fallback.allowed, false);
+  assert.equal(accessRun.attempts[0].fallback.gates.noAccessBlock, false);
+  assert.equal(existsSync(beta.marker), false);
+  clear(needsAccess, beta);
 
   const truncatedRun = call('run', { ...base, order: ['truncated', 'beta'], auto_fallback: true });
   assert.equal(truncatedRun.status, 'failed');

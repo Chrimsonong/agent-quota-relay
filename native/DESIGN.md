@@ -7,7 +7,7 @@
 1. 宿主解析仅接受进程配置和受信登记。每次操作显式携带 home 和 host，禁止通过切换进程环境变量切宿主。沿用 config.mjs:8–24 的路径、旧版本超时继承、未知字段和共享登记。配置损坏时允许握手、拒绝派发，修复后重读。锁内检查 revision 后同目录原子替换。旧版与新版未证实互锁前只在独立副本测试。
 2. MCP 按 mcp-server.mjs:39–135 保留七个工具和参数，stdout 只写协议。CLI 和桌面调用同一个业务入口。桌面按 desktop/IPC.md 校验通道、ID 和载荷，敏感路径、会话令牌与底层错误不进入页面。网页控制台保留两个入口：Tauri 第二个本地 WebView2 窗口沿用原页面行为和路由适配，使用 Tauri IPC 校验窗口标签、来源和载荷；`agent-bridge console [--no-open] [--port <port>]` 提供兼容旧版的 IPv4 回环 HTTP 控制台，校验 Host、Origin、Sec-Fetch-Site、每会话 Bearer 令牌和请求边界，默认打开浏览器。原 open-console.cmd 的入口语义由发行包内新启动器承接。功能界面以 Tauri 客户端为主：自动接力信息由 Tauri 构建时注入主面板与控制台副本，旧版网页/Electron 文件保持不变。
 3. 路由先校验模式、可用性、认证、冷却、宿主自派限制及 lowQuotaStages。未知额度保持未知。执行前验证路径和权限，写任务要求 verify。跨宿主按真实工作区互斥，同宿主状态更新串行。CLI 和 ACP 分开适配。取消与超时终止进程树，验证退出后释放锁。写入可能发生后禁止盲目重试。独立验收、文件证据完整性、账本和终态一起核对。
-4. 自动接力默认关闭且只作用于只读、非分阶段任务。已启动尝试失败后，仅在错误类别为 timeout/task/quota/transient、适配器 capabilities.readIsolation 为 permission 或 sandbox、进程退出已确认、输出未截断、工作区证据完整无变化、无权限拒绝或额外路径请求、预算未用完且仍有后续候选时尝试后续适配器；失败结果中的 permissionDenials 元数据也参与阻止判断；不重试同一适配器的其他模型。只有实际选中并启动下一个可运行适配器时才记录交接事件、递增 used 并使用实际适配器 ID；跳过项与尝试上限不产生虚假交接。交接写入 run.autoFallback 和报告 auto_fallback；Tauri 主面板与控制台显示接力次数，编辑代理时保留已有 readIsolation。
+4. 自动接力默认关闭且只作用于只读、非分阶段任务。已启动尝试失败后，仅在错误类别为 timeout/task/quota/transient、适配器 capabilities.readIsolation 为 permission 或 sandbox、进程退出已确认、输出未截断、工作区证据完整无变化、无权限拒绝、NEEDS_ACCESS 显式路径请求或额外路径请求、预算未用完且仍有后续候选时尝试后续适配器；失败结果中的 permissionDenials 元数据也参与阻止判断；不重试同一适配器的其他模型。只有实际选中并启动下一个可运行适配器时才记录交接事件、递增 used 并使用实际适配器 ID；跳过项与尝试上限不产生虚假交接。交接写入 run.autoFallback 和报告 auto_fallback；Tauri 主面板与控制台显示接力次数，编辑代理时保留已有 readIsolation。
 
 ## 实施顺序与切换条件
 
@@ -18,7 +18,7 @@
 
 ## 迁移验收记录
 
-- Rust 核心 38 项单测通过；CLI、MCP、回环控制台、自动接力、安全回归、模拟 CLI/ACP、取消与超时、旧 Node 工作区写锁与 worker 崩溃恢复进程测试在调试版和 release 便携包上全部通过。
+- Rust 核心 39 项单测通过；CLI、MCP、回环控制台、自动接力、安全回归、模拟 CLI/ACP、取消与超时、旧 Node 工作区写锁与 worker 崩溃恢复进程测试在调试版和 release 便携包上全部通过。
 - Tauri 调试版 ui-smoke 的主面板与控制台真实 WebView2 自检通过；自动接力展示由 Tauri 构建注入主面板与控制台副本，旧版网页/Electron 文件保持不变。`native/build-native.ps1 -Profile release -Offline` 生成 release 便携包。
 - Codex、OpenCode、Claude Code 三宿主隔离副本通过带登记环境变量的 MCP 握手、配置备份、状态文件哈希一致与原子回退测试。
 - 之前实测静态探测中 Qoder 已登录，CodeBuddy、Copilot 可定位且版本可读取，TRAE 未登录，OpenCode 未定位；额度未知保持未知。收尾阶段未重复调用真实供应商模型。

@@ -442,6 +442,19 @@ fn denial_path(candidate: &str) -> PathBuf {
     path_identity(&absolute)
 }
 
+fn has_needs_access(result: &Value) -> bool {
+    let flagged = |text: &str| {
+        text.lines().any(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower
+                .find("needs_access:")
+                .is_some_and(|index| !lower[index + "needs_access:".len()..].trim().is_empty())
+        })
+    };
+    flagged(result["text"].as_str().unwrap_or(""))
+        || flagged(result["error"]["message"].as_str().unwrap_or(""))
+}
+
 fn denial_verdict(request: &Value, result: &Value, cwd: &Path) -> Option<Value> {
     let denials = &result["meta"]["permissionDenials"];
     let count = denials["count"]
@@ -918,6 +931,7 @@ impl Relay {
                                 && !push_detected
                                 && !stage_changed,
                             no_access_block: denial_error.is_none()
+                                && !has_needs_access(&result)
                                 && !matches!(
                                     error_kind,
                                     "permission_denied" | "permission" | "needs_access"
@@ -1026,6 +1040,21 @@ mod tests {
         let path = path.map_or(Value::Null, |path| json!(path.to_string_lossy()));
         json!({"meta":{"permissionDenials":{"count":1,"items":[{"tool":tool,"path":path,
             "reason":"denied","reasonType":"permission"}]}}})
+    }
+
+    #[test]
+    fn needs_access_markers_are_detected_in_text_and_error_message() {
+        assert!(has_needs_access(
+            &json!({"text":"NEEDS_ACCESS: C:/required/file"})
+        ));
+        assert!(has_needs_access(
+            &json!({"text":"notes\n  needs_access: /tmp/secret"})
+        ));
+        assert!(has_needs_access(
+            &json!({"error":{"message":"failed: NEEDS_ACCESS: D:/data/x"}})
+        ));
+        assert!(!has_needs_access(&json!({"text":"no explicit request"})));
+        assert!(!has_needs_access(&json!({"text":"NEEDS_ACCESS:   "})));
     }
 
     #[test]
