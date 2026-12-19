@@ -533,9 +533,16 @@ export async function runTask(input, { onUpdate } = {}) {
     run.evidence.before = await captureEvidence(request.cwd);
     await writeJson(paths.runFile, run);
 
-    // Preflight is deliberately sequential: probe functions update the shared state file.
+    let attemptIndex = 0;
+    let stopAll = false;
+    let lastFailure = null;
+    let launchedFailureStopped = false;
+
+    // Probe each candidate when needed so unused CLIs cannot delay dispatch.
     for (const id of request.order) {
+      if (stopAll || attemptIndex >= request.maxAttempts) break;
       if (control.check()) return await finishStopped();
+      control.phase('preflight');
       const cfg = config.adapters?.[id];
       if (request.mode === 'read' && cfg?.capabilities?.read === false) {
         run.skipped.push({ adapter: id, reason: 'read mode: this agent does not support read tasks' });
@@ -595,35 +602,12 @@ export async function runTask(input, { onUpdate } = {}) {
       }
       if (probe.quota.status === 'exhausted' && !input.force) {
         run.skipped.push({ adapter: id, reason: `quota exhausted${probe.quota.resetAt ? ` until ${probe.quota.resetAt}` : ''}` });
+        continue;
       }
-    }
-
-    const candidates = request.order.filter((id) => !run.skipped.some((s) => s.adapter === id));
-    run.updatedAt = nowIso();
-    await writeJson(paths.runFile, run);
-
-    if (control.check()) return await finishStopped();
-    if (candidates.length === 0) {
-      run.status = 'failed';
-      run.error = { kind: 'no_adapter', message: 'No adapter is currently usable. Inspect skipped reasons and run status --live.' };
-      run.finishedAt = nowIso();
-      await writeJson(paths.runFile, run);
-      return run;
-    }
-
-    let attemptIndex = 0;
-    let stopAll = false;
-    let lastFailure = null;
-    let launchedFailureStopped = false;
-
-    for (const id of candidates) {
-      if (stopAll) break;
-      const adapter = getAgentAdapter(id, config);
-      const adapterConfig = config.adapters?.[id] || {};
-      const version = run.preflight.find((entry) => entry.adapter === id)?.version;
+      if (control.check()) return await finishStopped();
       const modelList = request.model
         ? [request.model]
-        : (adapterConfig.models?.[request.mode] || adapterConfig.models?.write || [adapter.smokeModel]).filter(Boolean);
+        : (cfg.models?.[request.mode] || cfg.models?.write || [adapter.smokeModel]).filter(Boolean);
 
       for (const model of modelList) {
         if (attemptIndex >= request.maxAttempts) { stopAll = true; break; }
@@ -678,7 +662,7 @@ export async function runTask(input, { onUpdate } = {}) {
           prompt,
           usageFile,
           readRoots,
-          version,
+          version: probe.version,
         });
 
         let result;
@@ -844,6 +828,8 @@ export async function runTask(input, { onUpdate } = {}) {
 
         if (result.ok) {
           updateAdapterState(id, {
+            cooldownUntil: null,
+            cooldownKind: null,
             quota: {
               status: 'ok',
               resetAt: null,
@@ -909,7 +895,11 @@ export async function runTask(input, { onUpdate } = {}) {
     } else {
       run.status = 'failed';
       const lastAttempt = run.attempts.filter((a) => a.status === 'failed').at(-1) || null;
-      run.error = { ...(lastFailure || { kind: 'task', message: 'All adapters failed without a structured error.' }) };
+      const noAdapter = run.attempts.length === 0 && run.skipped.length === request.order.length;
+      const defaultError = noAdapter
+        ? { kind: 'no_adapter', message: 'No adapter is currently usable. Inspect the skipped reasons in the run report.' }
+        : { kind: 'task', message: 'All adapters failed without a structured error.' };
+      run.error = { ...(lastFailure || defaultError) };
       if (launchedFailureStopped) {
         const where = lastAttempt ? `attempt #${lastAttempt.index} (${lastAttempt.adapter}/${lastAttempt.model})` : 'a launched attempt';
         run.error = {

@@ -20,6 +20,7 @@ import { createQoderProgress } from './qoder-progress.mjs';
 export const SMOKE_PROMPT = 'Reply with exactly OK and nothing else. Do not run commands, do not use tools, do not modify any files.';
 
 const AUTH_RE = /(not logged in|not authenticated|authentication required|unauthori[sz]ed|incorrect api key|invalid api key|invalid token|401|请登录|未登录|登录已过期|oauth[^\n]*(?:expired|failed)|re-?authenticate)/i;
+const COPILOT_CREDENTIAL_RE = /GitHub CLI could not provide a token for the selected account/i;
 const QUOTA_RE = /(quota|usage limit|rate limit|429|402|额度|频率限制|余额不足|无可用资源包|exceeded your|monthly quota|weekly rate limit|payment required|limits? reached)/i;
 const ENV_RE = /(ENOENT|EACCES|EPERM|EADDRINUSE|spawn [^\n]* ENOENT|not recognized as an internal|无法识别|command not found)/i;
 
@@ -259,8 +260,8 @@ function parseCopilot({ id, model, mode, code, timedOut, durationMs, stdout, std
     .filter((v) => typeof v === 'string' && v.trim());
   const text = messages.at(-1) || '';
   const usage = readUsageFile(usageFile);
-  const exitCode = result?.exitCode ?? code;
-  const ok = !sessionError && exitCode === 0;
+  const exitCode = code === 0 ? (result?.exitCode ?? result?.data?.exitCode ?? code) : code;
+  const ok = !timedOut && !sessionError && exitCode === 0;
   let error = null;
   if (!ok) {
     const data = sessionError?.data || {};
@@ -272,9 +273,13 @@ function parseCopilot({ id, model, mode, code, timedOut, durationMs, stdout, std
       text: [data.message, data.errorType, text].filter(Boolean).join('\n'),
     });
     const status = Number(data.statusCode);
-    if (status === 401 || status === 403) error = { ...base, kind: 'auth' };
-    else if (data.errorType === 'quota' || status === 402 || status === 429) {
+    if (timedOut) error = base;
+    else if (status === 401 || status === 403) {
+      error = { kind: 'auth', message: base.message };
+    } else if (data.errorType === 'quota' || status === 402 || status === 429) {
       error = { ...base, kind: 'quota', resetAt: base.resetAt || parseResetAt(data.message) };
+    } else if (COPILOT_CREDENTIAL_RE.test(`${data.message || ''}\n${stderr}`)) {
+      error = { kind: 'auth', message: base.message };
     } else error = base;
   }
   const credits = usage?.totalNanoAiu != null ? Number(usage.totalNanoAiu) / 1e9 : null;
