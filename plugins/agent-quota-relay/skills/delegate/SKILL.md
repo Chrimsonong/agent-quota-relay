@@ -107,6 +107,9 @@ For every run:
   choose an available adapter for a new run after reviewing the workspace.
 - `auth` / `env` — stop using that adapter this session; report what the user
   must do (log in, install, fix a path).
+- Spawn failure (`env`) — a CLI that fails to start is an `env` failure even
+  if it printed a success-looking payload or also timed out. Do not trust that
+  output; fix or install the CLI, or switch adapters.
 - `verify` — read the failing command output and inspect the changed files.
   Include the failure context explicitly if you start a new run.
 - `task` — the adapter produced output but the result is wrong or empty. Narrow
