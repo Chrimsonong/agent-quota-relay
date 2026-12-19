@@ -90,6 +90,31 @@ test('parseResetAt reads ISO and Chinese reset messages', () => {
   assert.equal(parseResetAt('no date here'), null);
 });
 
+test('Copilot credential lookup failure is auth even when JSONL contains quota-like numbers', async () => {
+  const parsed = await parseInvocationOutput('copilot', {
+    code: 1,
+    stdout: [
+      JSON.stringify({ type: 'session.start', data: { sessionId: 'fixture-429' } }),
+      JSON.stringify({ type: 'result', data: { exitCode: 1 } }),
+    ].join('\n'),
+    stderr: 'Error: Failed to load models\nGitHub credential authority error: GitHub CLI could not provide a token for the selected account',
+  });
+  assert.equal(parsed.error.kind, 'auth');
+  assert.equal(parsed.error.resetAt, undefined);
+});
+
+test('Copilot model replies only count as success if the CLI exits successfully before its deadline', async () => {
+  const stdout = JSON.stringify({ type: 'result', exitCode: 0 });
+  const failed = await parseInvocationOutput('copilot', { code: 1, stdout, stderr: '' });
+  assert.equal(failed.ok, false);
+  const nested = await parseInvocationOutput('copilot', {
+    code: 0, stdout: JSON.stringify({ type: 'result', data: { exitCode: 1 } }), stderr: '',
+  });
+  assert.equal(nested.ok, false);
+  const timedOut = await parseInvocationOutput('copilot', { code: null, timedOut: true, stdout, stderr: '' });
+  assert.equal(timedOut.error.kind, 'timeout');
+});
+
 test('normalizeOrder dedupes and appends every known adapter', () => {
   assert.deepEqual(normalizeOrder(['trae', 'trae', 'nope']), ['trae', 'opencode', 'qoder', 'codebuddy', 'copilot']);
   assert.deepEqual(normalizeOrder([]), ['opencode', 'qoder', 'codebuddy', 'copilot', 'trae']);

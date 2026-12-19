@@ -103,6 +103,10 @@ const FAKE_SOURCE = [
   "    process.stdout.write(JSON.stringify({ type: 'error', error: { type: 'fake.failure', message: 'fake launched failure' } }) + '\\n');",
   '    process.exit(1);',
   '  }',
+  "  if (mode === 'auth') {",
+  "    process.stderr.write('GitHub CLI could not provide a token for the selected account');",
+  '    process.exit(1);',
+  '  }',
   "  if (mode === 'stageone') fs.writeFileSync('accepted.txt', 'stage one result');",
   "  if (mode === 'stagetwo') {",
   "    if (fs.readFileSync('accepted.txt', 'utf8') !== 'stage one result' || fs.existsSync('partial.txt')) throw new Error('invalid retry baseline');",
@@ -316,6 +320,39 @@ test('a failed launched CLI stops the whole run instead of falling back', async 
   assert.match(run.error.message, /Automatic fallback stopped/);
   assert.match(run.error.message, /attempt #1 \(qoder\/m1\)/);
   assert.ok(!run.attempts.some((a) => a.adapter === 'codebuddy'));
+});
+
+test('a successful first candidate does not probe unused fallback CLIs', async () => {
+  resetHome();
+  writeConfig(baseAdapters({
+    codebuddy: adapterEntry(fakePath('ok', 'codebuddy'), ['m1']),
+    qoder: adapterEntry(fakePath('ok', 'qoder'), ['m1']),
+  }));
+  const run = await runTask({ task: 'review', cwd: workspace(), mode: 'read', order: ['codebuddy', 'qoder'] });
+
+  assert.equal(run.status, 'succeeded');
+  assert.deepEqual(run.preflight.map((entry) => entry.adapter), ['codebuddy']);
+  assert.ok(!readCalls().some((call) => call.file.includes('qoder')));
+});
+
+test('credential failures skip repeat dispatches until a successful forced dispatch clears cooldown', async () => {
+  resetHome();
+  const copilot = adapterEntry(fakePath('auth', 'copilot'), ['m1']);
+  const codebuddy = adapterEntry(fakePath('ok', 'codebuddy'), ['m1']);
+  writeConfig(baseAdapters({ copilot, codebuddy }));
+  const request = { task: 'review', cwd: workspace(), mode: 'read', order: ['copilot', 'codebuddy'] };
+
+  const failed = await runTask(request);
+  assert.equal(failed.error.kind, 'auth');
+  assert.equal(failed.attempts.length, 1);
+  const fallback = await runTask(request);
+  assert.equal(fallback.result.adapter, 'codebuddy');
+  assert.match(fallback.skipped.find((entry) => entry.adapter === 'copilot').reason, /cooldown:auth/);
+
+  writeConfig(baseAdapters({ copilot: adapterEntry(fakePath('ok', 'copilot'), ['m1']), codebuddy }));
+  const recovered = await runTask({ ...request, adapter: 'copilot', force: true });
+  assert.equal(recovered.result.adapter, 'copilot');
+  assert.equal((await runTask(request)).result.adapter, 'copilot');
 });
 
 test('a timed-out launched CLI stops the run and keeps timeout evidence', async () => {
