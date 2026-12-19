@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Added the Windows x64 Rust/Tauri portable distribution, with native CLI, stdio MCP, tray dashboard and an independent configuration console window.
+- Removed the tray dashboard's system title bar and outer border. The panel has an opaque surface, a draggable header and automatically hides when it loses focus.
+- Added opt-in automatic fallback for eligible read-only tasks, with verified isolation, workspace evidence and recorded fallback events.
+- Retained the Node.js/Electron 0.5.3 compatibility distribution and provided native migration and rollback instructions for existing hosts.
+
 ## 0.5.3
 
 - Bound the Windows process-tree cleanup helper directly and await it for ACP shutdown even without a cancellation signal. Unconfirmed cleanup still preserves the workspace recovery guard.

@@ -2,6 +2,8 @@
 
 原生版本由两个 Cargo 工程组成。core 提供 CLI、stdio MCP 与工作进程。Tauri 桌面进程提供面板、托盘和配置控制台。控制台 HTML/CSS/JavaScript 在编译时从现有界面生成，窗口内通过 Tauri IPC 调用 Rust。运行 Relay 本身无需 Electron、Node.js 或 HTTP 服务。外部代理如使用 Node.js，仍由该代理维护自己的运行环境。
 
+Windows x64 用户可在 [v0.6.0 Release](https://github.com/Chrimsonong/agent-quota-relay/releases/tag/v0.6.0) 下载 `AgentQuotaRelay-0.6.0-windows-x64.zip`。解压后核对包内 `SHA256SUMS.txt`，通过 `aqr-desktop.exe` 打开托盘仪表盘，或用 `open-console.cmd` 打开独立控制台。桌面端需要 WebView2 Runtime。
+
 ## 构建和测试
 
 Windows x64 环境需要 Rust、Cargo、与目标 ABI 匹配的链接器，以及 WebView2 Runtime。具备这些环境后，从仓库根目录运行 PowerShell 7：

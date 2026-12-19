@@ -10,9 +10,11 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 
 > 这份 README 按**完全没接触过 MCP/ACP 的 Windows 用户**来写。你只需要会解压文件、在 PowerShell 里运行命令。遇到不懂的名词，先看下面的「先把名词说清楚」。
 
-## 当前源码版本（0.5.3）
+## 当前版本（0.6.0）
 
 下载 [最新正式版](https://github.com/Chrimsonong/agent-quota-relay/releases/latest)，或查看 [变更日志](CHANGELOG.md)。
+
+0.6.0 提供 Windows x64 原生便携包（Rust + Tauri），包含 `agent-bridge.exe` 和 `aqr-desktop.exe`。托盘仪表盘采用无边框浮窗，点击其他窗口后自动收起。原生 Relay 运行需要 WebView2 Runtime（桌面端），无需 Node.js 或 Electron；外部执行 Agent 仍使用自身所需的运行环境。下方 Node.js 安装流程适用于仍受支持的 0.5.3 兼容版。[原生版使用与迁移说明](native/README.md)。
 
 `main` 由 Windows CI 验证 Node.js 22/24、完整测试套件、MCP 握手和跟踪文件的秘密扫描；完整集成也可在本机运行 `npm test` 和 `npm run test:mcp`。
 
@@ -70,7 +72,7 @@ Agent Quota Relay 是一个**本地多 Agent 派活与验收工具**。你平时
 开始前只需要四样东西：
 
 1. **Windows 10 或 Windows 11**。这个项目目前只支持 Windows。
-2. **Node.js 22 或更高版本**。没有 Node 的话，先看下一节。
+2. **原生桌面版需要 WebView2 Runtime；Node.js 兼容版需要 Node.js 22 或更高版本。** 下方安装流程针对兼容版。
 3. **一个能接入 MCP 的主控**：Codex、Claude Code、OpenCode，或其他支持本机 stdio MCP 的工具。
 4. **至少一个已安装并登录的执行 Agent**：OpenCode、Qoder CN、CodeBuddy、GitHub Copilot CLI、TRAE CLI 中的一个，或你自己按 ACP/CLI 接入的 Agent。
 
@@ -240,11 +242,22 @@ http://127.0.0.1:4319/#token=一长串随机字符
 
 ## 桌面客户端（可选）
 
+### 原生便携版（0.6.0）
+
+从 [GitHub Release](https://github.com/Chrimsonong/agent-quota-relay/releases/latest) 下载 `AgentQuotaRelay-0.6.0-windows-x64.zip`，解压至固定目录，核对包内 `SHA256SUMS.txt`，双击 `aqr-desktop.exe`。已有 MCP 主控可以按[原生迁移说明](native/README.md#已安装宿主迁移)切换到 `agent-bridge.exe`，保留原状态目录和历史记录。
+
+- 单击托盘图标打开或收起仪表盘；点击其他窗口时，面板自动收起。
+- 仪表盘没有 Windows 系统标题栏和外围描边，拖动面板品牌栏可以移动。
+- 右键托盘可打开面板、控制台、刷新宿主列表、重置位置、开机自启或退出。
+- 从仪表盘或托盘菜单打开控制台时，使用独立应用窗口。双击 `open-console.cmd` 也可直接打开控制台。
+
+### Electron 兼容版（0.5.3）
+
 除了网页控制台，仓库里还有一个常驻托盘的桌面客户端：点托盘图标弹出面板，点面板以外的区域自动收起，不需要一直留着浏览器窗口。
 
 它和网页控制台共用同一套本机服务与配置，两者可以同时使用。
 
-### 运行
+#### 运行
 
 要求和安装插件时相同：Node.js 22 及以上。
 
@@ -256,7 +269,7 @@ npm start
 
 第一次启动会弹出面板，任务栏右下角也会出现托盘图标。
 
-### 打包安装包
+#### 打包安装包
 
 ```powershell
 cd desktop
@@ -265,7 +278,7 @@ npm run dist
 
 产物是 `desktop\release\AgentQuotaRelay-Setup-0.5.3.exe`。按当前用户安装，不需要管理员权限。
 
-### 使用
+#### 使用
 
 - 单击托盘图标：打开或收起面板
 - 拖动面板顶栏：移到想要的位置，下次打开仍在原处；位置超出当前屏幕时自动回到托盘旁
@@ -276,7 +289,7 @@ npm run dist
 
 面板可以查看 Agent 状态、试跑、查看或停止运行，以及处理每日领取。调整调用顺序或模型请用网页控制台。
 
-### 说明
+#### 说明
 
 - 桌面客户端会启动自己的本机服务实例，网页控制台仍按原方式启动，两者互不影响。
 - 访问令牌只在桌面主进程中使用，不会出现在页面里。

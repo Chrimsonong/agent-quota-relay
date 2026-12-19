@@ -10,9 +10,11 @@ It is not a model service, does not display account balances, and does not auto 
 
 > This README is written for **complete beginners on Windows** who have never used MCP or ACP. You only need to unzip a folder and run commands in PowerShell. If a term is unfamiliar, start with "Terms in plain English".
 
-## Current source version (0.5.3)
+## Current release (0.6.0)
 
 Download the [latest stable release](https://github.com/Chrimsonong/agent-quota-relay/releases/latest) or see the [changelog](CHANGELOG.md).
+
+Version 0.6.0 provides a Windows x64 native portable distribution (Rust + Tauri), including `agent-bridge.exe` and `aqr-desktop.exe`. The tray dashboard is frameless and hides when another window gains focus. The native desktop requires the WebView2 Runtime, and the native Relay runs without Node.js or Electron. External execution agents retain their own runtime requirements. The Node.js installation guide below applies to the supported 0.5.3 compatibility edition. See the [native usage and migration guide](native/README.md).
 
 Windows CI verifies Node.js 22/24, the full test suite, the MCP handshake and a tracked-file secret scan. You can also run the full integration locally with `npm test` and `npm run test:mcp`.
 
@@ -68,7 +70,7 @@ you → controller AI → MCP → Agent Quota Relay → execution agent (ACP or 
 ## What you need
 
 1. **Windows 10 or Windows 11.** This project is Windows-only.
-2. **Node.js 22 or later.**
+2. **WebView2 Runtime for the native desktop, or Node.js 22 or later for the compatibility edition.** The installation guide below covers the compatibility edition.
 3. **An MCP-capable controller:** Codex, Claude Code, OpenCode, or another tool that supports local stdio MCP.
 4. **At least one installed and signed-in execution agent:** OpenCode, Qoder CN, CodeBuddy, GitHub Copilot CLI, TRAE CLI, or a custom ACP/CLI agent.
 
@@ -238,11 +240,22 @@ From top to bottom:
 
 ## Desktop client (optional)
 
+### Native portable edition (0.6.0)
+
+Download `AgentQuotaRelay-0.6.0-windows-x64.zip` from the [GitHub release](https://github.com/Chrimsonong/agent-quota-relay/releases/latest). Extract it to a permanent directory, check the included `SHA256SUMS.txt` and run `aqr-desktop.exe`. Existing MCP controllers can migrate to `agent-bridge.exe` using the [native migration guide](native/README.md#已安装宿主迁移), retaining their state directories and history.
+
+- Click the tray icon to toggle the dashboard. Focusing another window automatically hides it.
+- The dashboard has no Windows title bar or outer system border. Drag its header to move it.
+- Right-click the tray icon to open the panel or console, refresh hosts, reset the panel position, start at login or quit.
+- The console opens in a separate application window. Double-click `open-console.cmd` to open it directly.
+
+### Electron compatibility edition (0.5.3)
+
 Besides the web console, the repository ships a tray client: click the tray icon to open a compact panel, click outside it to hide it again, and keep no browser window around.
 
 It shares the same local service and configuration as the web console, and both can run at the same time.
 
-### Run it
+#### Run it
 
 The requirements match the plugin: Node.js 22 or newer.
 
@@ -254,7 +267,7 @@ npm start
 
 The panel opens on first start, and the tray icon appears in the notification area.
 
-### Build an installer
+#### Build an installer
 
 ```powershell
 cd desktop
@@ -263,7 +276,7 @@ npm run dist
 
 The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.3.exe`. It installs per user and needs no administrator rights.
 
-### Use it
+#### Use it
 
 - Click the tray icon to show or hide the panel.
 - Drag the header to move the panel; the position is remembered on next open and falls back to the tray when it is no longer on screen.
@@ -274,7 +287,7 @@ The installer is written to `desktop\release\AgentQuotaRelay-Setup-0.5.3.exe`. I
 
 Use the panel to view agent status, run smoke tests, inspect or stop runs, and handle daily rewards. Change order or models in the web console.
 
-### Notes
+#### Notes
 
 - The desktop client starts its own local service instance; the web console keeps working the old way, and neither affects the other.
 - The access token stays in the main process and never reaches the page.

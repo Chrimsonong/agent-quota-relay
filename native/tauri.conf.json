@@ -1,6 +1,6 @@
 {
   "productName": "Agent Quota Relay",
-  "version": "0.6.0-dev",
+  "version": "0.6.0",
   "identifier": "io.agentquotarelay.desktop",
   "build": { "frontendDist": "gen/web" },
   "app": {
