@@ -166,7 +166,9 @@ fn build_arguments(
         .as_str()
         .filter(|cwd| Path::new(cwd).is_absolute())
         .ok_or("cwd must be absolute")?;
-    if adapter["enabled"] == false || adapter["capabilities"][mode] == false {
+    if adapter["enabled"] == false
+        || (request["probe"] != true && adapter["capabilities"][mode] == false)
+    {
         return Err(format!("{id} does not support requested mode"));
     }
     if adapter["transport"] == "acp" {
@@ -377,7 +379,9 @@ pub fn build(
     let adapter = &cfg["adapters"][id];
     if adapter["transport"] == "acp" {
         let mode = request["mode"].as_str().ok_or("Missing mode")?;
-        if adapter["enabled"] == false || adapter["capabilities"][mode] == false {
+        if adapter["enabled"] == false
+            || (request["probe"] != true && adapter["capabilities"][mode] == false)
+        {
             return Err("Mode disabled".into());
         }
         let mut args = if adapter["command"].is_array() {

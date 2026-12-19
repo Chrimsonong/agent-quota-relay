@@ -14,6 +14,55 @@ impl Drop for OwnedFile {
     }
 }
 
+const LOCK_STALE_MS: u64 = 6 * 60 * 60 * 1000;
+const LOCK_EMPTY_GRACE_MS: u64 = 2000;
+
+fn lock_owner_exited(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        crate::process::definitely_exited(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn acquire_lock(lock: &Path, key: &str) -> Result<File, String> {
+    for attempt in 0..2 {
+        match File::create_new(lock) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && attempt == 0 => {
+                let owner = read(lock).ok().flatten().unwrap_or(Value::Null);
+                let pid = owner["pid"]
+                    .as_u64()
+                    .and_then(|pid| u32::try_from(pid).ok());
+                let age_ms = fs::metadata(lock)
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|modified| modified.elapsed().ok())
+                    .map(|elapsed| elapsed.as_millis() as u64)
+                    .unwrap_or(0);
+                let stale = match pid {
+                    Some(pid) => lock_owner_exited(pid) || age_ms > LOCK_STALE_MS,
+                    None => age_ms > LOCK_EMPTY_GRACE_MS,
+                };
+                if !stale {
+                    return Err(format!("{key} lock unavailable: {error}"));
+                }
+                match fs::remove_file(lock) {
+                    Ok(()) => {}
+                    Err(remove) if remove.kind() == ErrorKind::NotFound => {}
+                    Err(remove) => return Err(format!("{key} lock unavailable: {remove}")),
+                }
+            }
+            Err(error) => return Err(format!("{key} lock unavailable: {error}")),
+        }
+    }
+    Err(format!("{key} lock unavailable"))
+}
+
 pub fn read(path: &Path) -> Result<Option<Value>, String> {
     match fs::read(path) {
         Ok(data) => serde_json::from_slice(&data)
@@ -51,7 +100,7 @@ pub fn update_file<T>(
         .and_then(|s| s.to_str())
         .ok_or("Invalid path")?;
     fs::create_dir_all(home).map_err(|e| e.to_string())?;
-    let mut owner = File::create_new(&lock).map_err(|e| format!("{key} lock unavailable: {e}"))?;
+    let mut owner = acquire_lock(&lock, key)?;
     let _lock = OwnedFile(lock.to_owned());
     writeln!(owner, "{}", json!({"pid":std::process::id(),"label":key}))
         .map_err(|e| e.to_string())?;
@@ -178,6 +227,39 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), saved);
         assert_eq!(read(&path).unwrap().unwrap()["custom"], "保留");
         fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn recovers_dead_owner_lock_but_keeps_live_owner() {
+        let dir = std::env::temp_dir().join(format!(
+            "relay-storage-lock-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let lock = dir.join("config.lock");
+        fs::write(&lock, json!({"pid":u32::MAX,"label":"config"}).to_string()).unwrap();
+        let value = update(&dir, "config", |raw| {
+            *raw = json!({"version":2,"recovered":true});
+            Ok(1)
+        })
+        .unwrap();
+        assert_eq!(value, 1);
+        assert!(!lock.exists());
+        fs::write(
+            &lock,
+            json!({"pid":std::process::id(),"label":"config"}).to_string(),
+        )
+        .unwrap();
+        let blocked = update(&dir, "config", |_| Ok(()));
+        assert!(blocked.unwrap_err().contains("lock unavailable"));
+        assert!(lock.exists());
+        fs::remove_file(lock).unwrap();
+        fs::remove_file(dir.join("config.json")).unwrap();
         fs::remove_dir(dir).unwrap();
     }
 }

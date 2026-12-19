@@ -220,7 +220,7 @@ pub fn read_run(
     Ok(Some(summarize(&run, id, include_candidate_report)))
 }
 
-pub fn recent_runs(home: &Path) -> Result<Vec<Value>, String> {
+pub fn recent_run_ids(home: &Path) -> Result<Vec<String>, String> {
     let entries = match fs::read_dir(home.join("runs")) {
         Ok(entries) => entries,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -243,6 +243,11 @@ pub fn recent_runs(home: &Path) -> Result<Vec<Value>, String> {
         }
     }
     ids.sort();
+    Ok(ids)
+}
+
+pub fn recent_runs(home: &Path) -> Result<Vec<Value>, String> {
+    let ids = recent_run_ids(home)?;
     let mut runs = Vec::new();
     for id in ids.iter().rev().take(RECENT_LIMIT) {
         if let Some(run) = read_run(home, id, false)? {

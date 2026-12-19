@@ -216,7 +216,13 @@ fn dashboard(relay: &Relay, console: bool) -> Result<Value, String> {
         .collect();
     let mut models = json!({});
     for id in config::agent_ids(&cfg) {
-        models[&id] = cfg["adapters"][&id]["models"].clone()
+        for mode in ["read", "write"] {
+            let list = cfg["adapters"][&id]["models"][mode]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            models[&id][mode] = json!(list);
+        }
     }
     Ok(
         json!({"revision":revision,"rewards":rewards,"recommendations":recommendation,"reminder":reminder,"runs":runs,"adapters":status["adapters"],"settings":{"routing":cfg["routing"],"models":models,

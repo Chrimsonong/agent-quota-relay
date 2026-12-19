@@ -195,7 +195,7 @@ impl Relay {
             .unwrap_or("");
         let start = Instant::now();
         let outcome = (|| {
-            let req = json!({"cwd":dir,"mode":"read","allowPermissions":false});
+            let req = json!({"cwd":dir,"mode":"read","allowPermissions":false,"probe":true});
             let inv = adapters::build(
                 &cfg,
                 id,
@@ -402,6 +402,104 @@ impl Relay {
         }
         save(&dir, &run)
     }
+}
+
+fn path_identity(path: &Path) -> PathBuf {
+    let resolved = path
+        .canonicalize()
+        .unwrap_or_else(|_| std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
+    let text = resolved.to_string_lossy();
+    let text: &str = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if cfg!(windows) {
+        PathBuf::from(text.to_lowercase())
+    } else {
+        PathBuf::from(text)
+    }
+}
+
+fn denial_path(candidate: &str) -> PathBuf {
+    let candidate = Path::new(candidate);
+    let absolute = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        std::env::current_dir().unwrap_or_default().join(candidate)
+    };
+    path_identity(&absolute)
+}
+
+fn denial_verdict(request: &Value, result: &Value, cwd: &Path) -> Option<Value> {
+    let denials = &result["meta"]["permissionDenials"];
+    let count = denials["count"]
+        .as_u64()
+        .or_else(|| denials.as_u64())
+        .unwrap_or(0);
+    if count == 0 {
+        return None;
+    }
+    let mode = request["mode"].as_str().unwrap_or("write");
+    let workspace = path_identity(cwd);
+    let roots: Vec<PathBuf> = request["readRoots"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|root| path_identity(Path::new(root)))
+        .collect();
+    let items = denials["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let mut blockers = Vec::new();
+    for item in items {
+        let path = item["path"].as_str().filter(|path| !path.trim().is_empty());
+        let hit = path.is_some_and(|path| {
+            let candidate = denial_path(path);
+            candidate.starts_with(&workspace)
+                || roots.iter().any(|root| candidate.starts_with(root))
+        });
+        if mode == "read" || hit || path.is_none() {
+            blockers.push(item);
+        }
+    }
+    if blockers.is_empty() {
+        return None;
+    }
+    let mut paths = Vec::<String>::new();
+    for item in &blockers {
+        if let Some(path) = item["path"].as_str().filter(|path| !path.trim().is_empty()) {
+            if !paths.iter().any(|existing| existing == path) {
+                paths.push(path.to_owned());
+            }
+        }
+    }
+    let details = blockers
+        .iter()
+        .take(8)
+        .map(|item| {
+            let mut parts = vec![
+                item["tool"].as_str().unwrap_or("tool").to_owned(),
+                item["path"].as_str().unwrap_or("unknown path").to_owned(),
+            ];
+            if let Some(reason) = item["reasonType"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+            {
+                parts.push(reason.to_owned());
+            }
+            parts.join(": ")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let more = if paths.len() > 8 {
+        format!("\n… {} more path(s)", paths.len() - 8)
+    } else {
+        String::new()
+    };
+    Some(json!({
+        "kind": "permission_denied",
+        "message": format!("Permission denied while reading authorized locations:\n{details}{more}"),
+        "paths": paths
+    }))
 }
 
 struct Lock {
@@ -695,6 +793,12 @@ impl Relay {
                 } else if out.truncated {
                     result = json!({"ok":false,"error":{"kind":"task","message":"Agent output exceeded the configured limit"}});
                 }
+                if result["ok"] == true {
+                    if let Some(error) = denial_verdict(&request, &result, cwd) {
+                        result["ok"] = json!(false);
+                        result["error"] = error;
+                    }
+                }
                 let mut checks = vec![];
                 if result["ok"] == true && mode == "write" {
                     storage::update(dir, "progress", |v| {
@@ -820,5 +924,46 @@ impl Relay {
             }
         }
         Err("No available agent completed the task".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn denied(path: Option<&Path>, tool: &str) -> Value {
+        let path = path.map_or(Value::Null, |path| json!(path.to_string_lossy()));
+        json!({"meta":{"permissionDenials":{"count":1,"items":[{"tool":tool,"path":path,
+            "reason":"denied","reasonType":"permission"}]}}})
+    }
+
+    #[test]
+    fn denial_verdict_matches_read_and_authorized_write_rules() {
+        let cwd = std::env::temp_dir();
+        let inside = cwd.join("relay-locked.txt");
+        let outside = if cfg!(windows) {
+            PathBuf::from(r"C:\relay-outside\locked.txt")
+        } else {
+            PathBuf::from("/relay-outside/locked.txt")
+        };
+        let read = json!({"mode":"read","readRoots":[]});
+        let write = json!({"mode":"write","readRoots":[]});
+        let verdict = denial_verdict(&read, &denied(Some(&inside), "Read"), &cwd).unwrap();
+        assert_eq!(verdict["kind"], "permission_denied");
+        assert_eq!(verdict["paths"][0], inside.to_string_lossy().as_ref());
+        assert!(verdict["message"].as_str().unwrap().contains("Read: "));
+        assert!(denial_verdict(&write, &denied(Some(&inside), "Read"), &cwd).is_some());
+        assert!(denial_verdict(&write, &denied(Some(&outside), "Read"), &cwd).is_none());
+        let extra = std::env::temp_dir().join("relay-extra-root");
+        let with_root = json!({"mode":"write","readRoots":[extra.to_string_lossy()]});
+        let allowed = extra.join("file.txt");
+        assert!(denial_verdict(&with_root, &denied(Some(&allowed), "Read"), &cwd).is_some());
+        assert!(denial_verdict(&write, &denied(None, "Bash"), &cwd).is_some());
+        assert!(denial_verdict(
+            &read,
+            &json!({"meta":{"permissionDenials":{"count":0,"items":[]}}}),
+            &cwd
+        )
+        .is_none());
     }
 }

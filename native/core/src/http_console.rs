@@ -547,6 +547,18 @@ fn settings_view(relay: &Relay) -> Result<Value, String> {
     )
 }
 
+fn recent_runs(relay: &Relay) -> Result<Vec<Value>, String> {
+    let ids = recommendations::recent_run_ids(&relay.home)?;
+    let mut runs = Vec::new();
+    for id in ids.iter().rev().take(60) {
+        if let Ok(run) = relay.run(id) {
+            runs.push(recommendations::summarize(&run, id, false));
+        }
+    }
+    runs.sort_by(|left, right| right["updatedAt"].as_str().cmp(&left["updatedAt"].as_str()));
+    Ok(runs)
+}
+
 fn dashboard(relay: &Relay) -> Result<Value, String> {
     let mut view = settings_view(relay)?;
     let status = relay.call("bridge_status", &Value::Null)?;
@@ -581,7 +593,7 @@ fn dashboard(relay: &Relay) -> Result<Value, String> {
         };
         adapter_views.push(item);
     }
-    let history = recommendations::recent_runs(&relay.home)?;
+    let history = recent_runs(relay)?;
     let now = chrono::Utc::now().timestamp_millis();
     view["recommendations"] = json!({"read":recommendations::recommend_from_runs(&history,&adapter_views,"read",now),
         "write":recommendations::recommend_from_runs(&history,&adapter_views,"write",now)});
@@ -667,13 +679,18 @@ fn registry_route(request: &Request) -> Response {
 fn host_route(relay: &Relay, request: &Request, route: &[&str]) -> Response {
     let result = match (request.method.as_str(), route) {
         ("GET", []) => dashboard(relay),
-        ("GET", ["runs", id]) if valid_id(id, 120, false) => {
-            match recommendations::read_run(&relay.home, id, true) {
-                Ok(Some(run)) => Ok(run),
-                Ok(None) => return not_found(),
-                Err(detail) => Err(detail),
+        ("GET", ["runs", id]) if valid_id(id, 120, false) => match relay.run(id) {
+            Ok(run) => Ok(recommendations::summarize(&run, id, true)),
+            Err(detail)
+                if detail == "Run not found."
+                    || detail == "Run id mismatch"
+                    || detail == "No runs yet."
+                    || detail == "Invalid run path" =>
+            {
+                return not_found()
             }
-        }
+            Err(detail) => Err(detail),
+        },
         ("POST", ["runs", id, "cancel"]) if valid_id(id, 120, false) => {
             if json_body(request).is_err() {
                 return bad_request();

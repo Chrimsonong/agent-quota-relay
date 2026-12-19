@@ -11,15 +11,17 @@ const home=join(root,'state'), cwd=join(root,'workspace'), registry=join(root,'r
 mkdirSync(home);
 mkdirSync(cwd);
 const marker=join(root,'fallback-launched');
-const first=join(root,'first.mjs'), second=join(root,'second.mjs'), overflow=join(root,'overflow.mjs'), badver=join(root,'bad-version.mjs');
+const first=join(root,'first.mjs'), second=join(root,'second.mjs'), overflow=join(root,'overflow.mjs'), badver=join(root,'bad-version.mjs'), deniedFixture=join(root,'denied.mjs'), smokeFixture=join(root,'smoke.mjs');
 const pre="if(process.argv.includes('--version')){console.log('1.2.3');process.exit(0)}\n";
 writeFileSync(first,pre+"process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',ok:false,error:{kind:'quota',message:'quota exhausted'}})));");
 writeFileSync(second,pre+`import fs from 'node:fs';process.stdin.resume();process.stdin.on('end',()=>{fs.writeFileSync(${JSON.stringify(marker)},'launched');console.log(JSON.stringify({type:'result',ok:true,text:'unexpected fallback'}))});`);
 writeFileSync(overflow,pre+"process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'result',ok:true,text:'looks successful'}));console.log('x'.repeat(4096))});");
 writeFileSync(badver,"if(process.argv.includes('--version')){console.error('unsupported');process.exit(1)}\nprocess.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',ok:true,text:'should not launch'})));");
+writeFileSync(deniedFixture,pre+`process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',ok:true,text:'partial review',permission_denials:[{tool_name:'Read',tool_input:{file_path:${JSON.stringify(join(cwd,'required.txt'))}}}]})));`);
+writeFileSync(smokeFixture,pre+"process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',ok:true,text:'OK'})));");
 const agent=file=>({transport:'cli',command:[process.execPath,file],stdin:'prompt',models:{read:['test'],write:['test'],smoke:['test']}});
 const acp=fileURLToPath(new URL('../../plugins/agent-quota-relay/tests/fixtures/opencode-acp-agent.mjs',import.meta.url));
-writeFileSync(registry,JSON.stringify({agents:{first:agent(first),second:agent(second),overflow:agent(overflow),badver:agent(badver),missing:agent(join(root,'missing.mjs')),protocol:{transport:'acp',command:[process.execPath,acp],models:{read:['provider/model'],write:['provider/model'],smoke:['provider/model']}}}}));
+writeFileSync(registry,JSON.stringify({agents:{first:agent(first),second:agent(second),overflow:agent(overflow),badver:agent(badver),denied:agent(deniedFixture),writeonly:{transport:'cli',command:[process.execPath,smokeFixture],stdin:'prompt',capabilities:{read:false,write:true},models:{write:['test'],smoke:['test']}},missing:agent(join(root,'missing.mjs')),protocol:{transport:'acp',command:[process.execPath,acp],models:{read:['provider/model'],write:['provider/model'],smoke:['provider/model']}}}}));
 writeFileSync(join(home,'config.json'),JSON.stringify({version:2,policy:{maxOutputBytes:512},adapters:Object.fromEntries(['opencode','qoder','codebuddy','copilot','trae'].map(id=>[id,{enabled:false}]))}));
 const env={...process.env,AGENT_BRIDGE_HOME:home,AGENT_BRIDGE_HOST:'codex',AGENT_BRIDGE_REGISTRY:registry};
 function call(name,args){
@@ -47,6 +49,13 @@ try{
  const unsupported=call('run',{...common,adapter:'badver',force:true});
  assert.equal(unsupported.status,'failed');
  assert.equal(unsupported.attempts.length,0);
+ const denied=call('run',{...common,adapter:'denied'});
+ assert.equal(denied.status,'failed');
+ assert.equal(denied.error.kind,'permission_denied');
+ assert.equal(denied.attempts.length,1);
+ assert.equal(denied.attempts[0].status,'failed');
+ const liveSmoke=call('status',{live:true,adapter:'writeonly'});
+ assert.equal(liveSmoke.adapters.find(x=>x.id==='writeonly').live.ok,true);
  env.FAKE_ACP_PERMISSION=JSON.stringify({sessionId:'ses_fake_acp',toolCall:{kind:'read',rawInput:{path:'safe.txt'}},options:[{optionId:'once',kind:'allow_once'},{optionId:'reject',kind:'reject_once'}]});
  const live=call('status',{live:true,adapter:'protocol'});
  assert.equal(live.adapters.find(x=>x.id==='protocol').live.ok,false);

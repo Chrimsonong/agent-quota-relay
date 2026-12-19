@@ -25,6 +25,12 @@ writeFileSync(join(state, 'config.json'), JSON.stringify({
   version: 2,
   adapters: Object.fromEntries(['opencode', 'qoder', 'codebuddy', 'copilot', 'trae'].map(id => [id, { enabled: false }])),
 }));
+const runDir = join(state, 'runs', 'run-live');
+mkdirSync(runDir, { recursive: true });
+const startedAt = new Date().toISOString();
+writeFileSync(join(runDir, 'run.json'), JSON.stringify({ id: 'run-live', controlVersion: 1, status: 'running', createdAt: startedAt, updatedAt: startedAt, request: { mode: 'read' }, attempts: [] }));
+writeFileSync(join(runDir, 'progress.json'), JSON.stringify({ phase: 'agent', startedAt, deadlineAt: startedAt }));
+mkdirSync(join(runDir, 'stop-requested'));
 
 function request(port, path, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -80,6 +86,16 @@ try {
   const view = JSON.parse(dashboard.body);
   assert.equal(view.adapters.length, 5);
   assert.equal(view.revision.length, 64);
+  const listed = view.runs.find(r => r.id === 'run-live');
+  assert.equal(listed.progress.phase, 'execution');
+  assert.equal(listed.stopState, 'requested');
+
+  const live = await request(port, '/api/hosts/custom/runs/run-live', auth);
+  assert.equal(live.status, 200, live.body);
+  const liveRun = JSON.parse(live.body);
+  assert.equal(liveRun.status, 'running');
+  assert.equal(liveRun.progress.phase, 'execution');
+  assert.equal(liveRun.stopState, 'requested');
 
   const missing = await request(port, '/api/hosts/custom/runs/not-found', auth);
   assert.equal(missing.status, 404);
