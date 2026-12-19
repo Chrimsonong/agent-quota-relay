@@ -34,7 +34,7 @@ pwsh -File native/tests/migration.ps1 -CoreExe <agent-bridge.exe> -DesktopExe <a
 - `agent-bridge.exe status --refresh --adapter <id> --json` 执行指定代理的静态检查。
 - `agent-bridge.exe mcp` 提供 stdio MCP 的七个原有工具。
 - `agent-bridge.exe console [--no-open] [--port <port>]` 启动回环 IPv4 的本机浏览器控制台；每次启动生成新的会话令牌，默认打开浏览器并自动选择空闲端口。
-- `aqr-desktop.exe` 打开面板和托盘，`--console` 直接进入 Tauri 配置控制台；主面板与控制台的运行详情均由 Tauri 客户端展示自动接力次数（旧版网页/Electron 文件不改）。
+- `aqr-desktop.exe` 打开面板和托盘。托盘主面板以无边框浮窗呈现，点击其他窗口后自动收起，也可以通过品牌栏拖动。`--console` 直接进入 Tauri 配置控制台；主面板与控制台的运行详情均由 Tauri 客户端展示自动接力次数（旧版网页/Electron 文件不改）。
 - `open-console.cmd` 可从发行目录双击启动控制台。
 
 ## 只读任务自动接力
